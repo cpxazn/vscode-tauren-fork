@@ -483,6 +483,17 @@ export class SessionViewController {
       return;
     }
 
+    const trashButton = target?.closest('.sessions__trash-button');
+
+    if (trashButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      const item = trashButton.closest('.sessions__item');
+      const index = Number(item?.getAttribute('data-index'));
+      this.runSessionItemMenuCommand(index, 'delete');
+      return;
+    }
+
     const item = target?.closest('.sessions__item');
 
     if (!item) {
@@ -1200,6 +1211,18 @@ export class SessionViewController {
   private createSessionSearchElement(): HTMLElement {
     const wrap = document.createElement('div');
     wrap.className = 'sessions__search';
+
+    const newButton = document.createElement('button');
+    newButton.className = 'sessions__new-button';
+    newButton.type = 'button';
+    newButton.innerHTML = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 3V13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M3 8H13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span class="tauren-icon-action-tooltip">New session</span>';
+    newButton.setAttribute('aria-label', 'New session');
+    newButton.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.options.postMessage({ type: 'newSession' });
+    });
+    wrap.append(newButton);
 
     const input = document.createElement('input');
     input.className = 'sessions__search-input';

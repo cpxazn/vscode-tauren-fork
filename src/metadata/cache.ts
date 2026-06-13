@@ -1,4 +1,5 @@
 import type {
+  PiRuntimeSettingsMeta,
   TaurenChatContextUsage,
   TaurenChatModelMeta,
   TaurenChatSessionMetaSnapshot,
@@ -43,6 +44,7 @@ function parseCachedSessionMeta(value: unknown): TaurenChatSessionMetaSnapshot |
   const model = parseCachedModelMeta(value.model);
   const modelOptions = parseCachedModelOptions(value.modelOptions);
   const contextUsage = parseCachedContextUsage(value.contextUsage);
+  const piSettings = parseCachedPiSettings(value.piSettings);
   const snapshot: TaurenChatSessionMetaSnapshot = {};
 
   if (model) {
@@ -55,6 +57,10 @@ function parseCachedSessionMeta(value: unknown): TaurenChatSessionMetaSnapshot |
 
   if (contextUsage) {
     snapshot.contextUsage = contextUsage;
+  }
+
+  if (piSettings) {
+    snapshot.piSettings = piSettings;
   }
 
   return hasCachedSessionMeta(snapshot) ? snapshot : undefined;
@@ -78,6 +84,19 @@ function parseCachedModelMeta(value: unknown): TaurenChatModelMeta | undefined {
     reasoning: value.reasoning === true,
     thinkingLevel: getRecordString(value, 'thinkingLevel') ?? ''
   };
+}
+
+function parseCachedPiSettings(value: unknown): PiRuntimeSettingsMeta | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+
+  const keys = Object.keys(value);
+  if (keys.length === 0) {
+    return undefined;
+  }
+
+  return { ...value } as PiRuntimeSettingsMeta;
 }
 
 function parseCachedModelOptions(value: unknown): TaurenChatSessionMetaSnapshot['modelOptions'] | undefined {
@@ -122,7 +141,9 @@ function parseCachedContextUsage(value: unknown): TaurenChatContextUsage | undef
   return {
     label,
     title: getRecordString(value, 'title') ?? '',
-    level: getRecordString(value, 'level') ?? ''
+    level: getRecordString(value, 'level') ?? '',
+    ...(getRecordNumber(value, 'tokens') !== undefined ? { tokens: getRecordNumber(value, 'tokens') } : {}),
+    ...(getRecordNumber(value, 'contextWindow') !== undefined ? { contextWindow: getRecordNumber(value, 'contextWindow') } : {})
   };
 }
 
@@ -131,10 +152,16 @@ function hasCachedSessionMeta(snapshot: TaurenChatSessionMetaSnapshot): boolean 
     snapshot.model
     || (snapshot.modelOptions && snapshot.modelOptions.length > 0)
     || snapshot.contextUsage
+    || (snapshot.piSettings && Object.keys(snapshot.piSettings).length > 0)
   );
 }
 
 function getRecordString(record: Record<string, unknown>, key: string): string | undefined {
   const value = record[key];
   return typeof value === 'string' ? value : undefined;
+}
+
+function getRecordNumber(record: Record<string, unknown>, key: string): number | undefined {
+  const value = record[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }

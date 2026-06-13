@@ -44,7 +44,12 @@ export type ToolExecutionEndPiEvent = PiEventBase & {
   isError?: boolean;
   taurenRenderedTool?: PiRenderedContent;
 };
-export type QueueUpdatePiEvent = PiEventBase & { type: 'queue_update' };
+export type QueueUpdatePiEvent = PiEventBase & { type: 'queue_update'; steering?: readonly string[]; followUp?: readonly string[] };
+
+export type ClearQueueResult = {
+  steering: string[];
+  followUp: string[];
+};
 export type CompactionStartPiEvent = PiEventBase & { type: 'compaction_start' };
 export type CompactionEndPiEvent = PiEventBase & {
   type: 'compaction_end';
@@ -286,6 +291,7 @@ export type PiAgentMessage = {
   role?: string;
   customType?: string;
   content?: unknown;
+  timestamp?: number | string;
   errorMessage?: string;
   summary?: string;
   tokensBefore?: number;

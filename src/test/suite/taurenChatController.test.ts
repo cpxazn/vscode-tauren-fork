@@ -646,6 +646,22 @@ suite('TaurenChatController', () => {
     harness.controller.dispose();
   });
 
+  test('show current change file opens a single active session file diff without creating a Pi client', async () => {
+    const shownChanges: Array<{ path: string; name: string; filePath: string }> = [];
+    const harness = createControllerHarness([], {
+      initialSessionFile: '/sessions/current.jsonl',
+      showSessionFileChanges: async (path, name, filePath) => {
+        shownChanges.push({ path, name, filePath });
+      }
+    });
+
+    await harness.controller.handleWebviewMessage({ type: 'showCurrentChangeFile', path: 'src/webview/main.ts' });
+
+    assert.deepStrictEqual(shownChanges, [{ path: '/sessions/current.jsonl', name: 'current.jsonl', filePath: 'src/webview/main.ts' }]);
+    assert.strictEqual(harness.createCalls, 0);
+    harness.controller.dispose();
+  });
+
   test('session item clone updates the list without switching sessions', async () => {
     const sessions: WebviewSessionItem[] = [
       {
@@ -1073,6 +1089,9 @@ suite('TaurenChatController', () => {
       contextUsageLevel: '',
       metadataRefreshing: false,
       workspaceDiffStats: { addedLines: 0, removedLines: 0 },
+      workspaceDiffFiles: [],
+      workspaceDiffFilesLoading: false,
+      workspaceDiffFilesStale: true,
       slashCommands: [],
       slashCommandsRefreshing: false,
       outputColors: true,
@@ -1426,7 +1445,7 @@ suite('TaurenChatController', () => {
 
     assert.strictEqual(lastState(harness).contextUsageLabel, '?%');
     assert.strictEqual(lastState(harness).contextUsageLevel, 'low');
-    assert.strictEqual(lastState(harness).contextUsageTitle, '?/1.0k');
+    assert.strictEqual(lastState(harness).contextUsageTitle, '?/1.0k context window');
     harness.controller.dispose();
   });
 
@@ -2815,7 +2834,7 @@ suite('TaurenChatController', () => {
 
     assert.strictEqual(client.statsCalls, 2);
     assert.strictEqual(lastState(harness).busy, true);
-    assert.strictEqual(lastState(harness).contextUsageTitle, '↑83k ↓2.4k\nR468k\n$0.723 (sub)\n15.7%/272k (auto)');
+    assert.strictEqual(lastState(harness).contextUsageTitle, '↑83k ↓2.4k\nR468k\n$0.723 (sub)\n43k/272k context window (auto)');
     harness.controller.dispose();
   });
 
@@ -3140,6 +3159,7 @@ type ControllerHarnessOptions = {
   listSessions?: (cwd: string | undefined, currentSessionFile: string | undefined) => Promise<WebviewSessionItem[]>;
   deleteSession?: (sessionPath: string, displayName: string) => Promise<boolean>;
   showSessionChanges?: (sessionPath: string, displayName: string) => Promise<void>;
+  showSessionFileChanges?: (sessionPath: string, displayName: string, filePath: string) => Promise<void>;
   getReadyScript?: () => string | undefined;
   getReadyScriptEnabled?: () => boolean;
   getRejectEditWriteOutsideWorkspace?: () => boolean;
@@ -3187,6 +3207,7 @@ function createControllerHarness(
     listSessions: options.listSessions,
     deleteSession: options.deleteSession,
     showSessionChanges: options.showSessionChanges,
+    showSessionFileChanges: options.showSessionFileChanges,
     getReadyScript: options.getReadyScript,
     getReadyScriptEnabled: options.getReadyScriptEnabled,
     getRejectEditWriteOutsideWorkspace: options.getRejectEditWriteOutsideWorkspace,
@@ -3402,6 +3423,10 @@ class FakePiClient implements PiClient {
     if (this.promptError) {
       throw this.promptError;
     }
+  }
+
+  public async clearQueue(): Promise<{ steering: string[]; followUp: string[] }> {
+    return { steering: [], followUp: [] };
   }
 
   public async expandPromptCommand(command: string, args: string): Promise<string> {

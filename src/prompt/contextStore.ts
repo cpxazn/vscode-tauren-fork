@@ -18,15 +18,15 @@ export class PromptContextStore {
     return true;
   }
 
-  public remove(id: string): boolean {
-    const nextAttachments = this.attachments.filter((attachment) => attachment.id !== id);
+  public remove(id: string): PiPromptContextAttachment | undefined {
+    const index = this.attachments.findIndex((attachment) => attachment.id === id);
 
-    if (nextAttachments.length === this.attachments.length) {
-      return false;
+    if (index === -1) {
+      return undefined;
     }
 
-    this.attachments = nextAttachments;
-    return true;
+    const [removed] = this.attachments.splice(index, 1);
+    return removed;
   }
 
   public getWebviewAttachments(): WebviewPromptContextAttachment[] {
@@ -64,6 +64,18 @@ export class PromptContextStore {
       ...this.attachments
     ];
     this.syncSequenceFromAttachments(context);
+  }
+
+  /**
+   * Checks whether a selection is already pinned with the same path and line range.
+   */
+  public hasMatchingSelection(path: string, startLine?: number, endLine?: number): boolean {
+    return this.attachments.some((a) =>
+      a.kind === 'selection'
+      && a.path === path
+      && a.startLine === startLine
+      && a.endLine === endLine
+    );
   }
 
   public replace(context: PiPromptContextAttachment[]): void {

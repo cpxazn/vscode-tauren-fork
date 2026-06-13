@@ -80,6 +80,13 @@ export function createMessageElement(
     article.append(body);
   }
 
+  if (message.role === 'user' && Array.isArray(message.promptContext) && message.promptContext.length > 0) {
+    const submittedContext = createSubmittedContextListElement(message.promptContext);
+    if (submittedContext.childElementCount > 0) {
+      article.append(submittedContext);
+    }
+  }
+
   if (canCopyAssistantMessage(message) && typeof messageIndex === 'number') {
     article.append(createCopyButtonElement(messageIndex));
   }
@@ -113,6 +120,7 @@ export function updateMessageBodyElement(
   }
 
   renderMessageBodyInto(body, message, options);
+  syncSubmittedContextListElement(article, message);
 
   return true;
 }
@@ -131,6 +139,61 @@ function pruneStringMap(map: Map<string, unknown>, retainedKeys: Set<string>): v
       map.delete(key);
     }
   }
+}
+
+function syncSubmittedContextListElement(article: HTMLElement, message: ChatMessage): void {
+  const existing = article.querySelector<HTMLElement>(':scope > .message__submitted-context');
+
+  if (message.role !== 'user' || !Array.isArray(message.promptContext) || message.promptContext.length === 0) {
+    existing?.remove();
+    return;
+  }
+
+  const next = createSubmittedContextListElement(message.promptContext);
+
+  if (next.childElementCount === 0) {
+    existing?.remove();
+    return;
+  }
+
+  existing ? existing.replaceWith(next) : article.append(next);
+}
+
+function createSubmittedContextListElement(promptContext: NonNullable<ChatMessage['promptContext']>): HTMLElement {
+  const container = document.createElement('div');
+  container.className = 'message__submitted-context';
+  container.setAttribute('aria-label', 'Submitted context');
+
+  for (const attachment of promptContext) {
+    const label = getSubmittedContextLabel(attachment);
+    const title = getSubmittedContextTitle(attachment, label);
+
+    if (!label) {
+      continue;
+    }
+
+    const pill = document.createElement('span');
+    pill.className = 'message__submitted-context-pill';
+    pill.title = title;
+    pill.textContent = label;
+    container.append(pill);
+  }
+
+  return container;
+}
+
+function getSubmittedContextLabel(attachment: NonNullable<ChatMessage['promptContext']>[number]): string {
+  return typeof attachment.label === 'string' && attachment.label
+    ? attachment.label
+    : typeof attachment.title === 'string' && attachment.title
+      ? attachment.title
+      : '';
+}
+
+function getSubmittedContextTitle(attachment: NonNullable<ChatMessage['promptContext']>[number], fallback: string): string {
+  return typeof attachment.title === 'string' && attachment.title
+    ? attachment.title
+    : fallback;
 }
 
 function renderMessageBodyInto(body: HTMLElement, message: ChatMessage, options: MessageRenderOptions): void {

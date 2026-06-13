@@ -719,6 +719,10 @@ class FakePiClient implements PiClient {
 
   public async prompt(_message: string): Promise<void> {}
 
+  public async clearQueue(): Promise<{ steering: string[]; followUp: string[] }> {
+    return { steering: [], followUp: [] };
+  }
+
   public async abort(): Promise<void> {}
 
   public async reload(): Promise<void> {}

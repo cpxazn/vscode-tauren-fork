@@ -414,6 +414,11 @@ export const settingsSurfaceStyles = /* css */ `    .settings-surface {
       min-width: 0;
     }
 
+    .settings-surface__scoped-provider--collapsed .settings-surface__scoped-row,
+    .settings-surface__scoped-provider--collapsed .settings-surface__scoped-provider-filter {
+      display: none;
+    }
+
     .settings-surface__scoped-provider-header {
       display: flex;
       flex-wrap: wrap;
@@ -422,6 +427,12 @@ export const settingsSurfaceStyles = /* css */ `    .settings-surface {
       justify-content: space-between;
       min-width: 0;
       padding: 2px 0;
+      cursor: pointer;
+    }
+    .settings-surface__scoped-provider-header:focus-visible {
+      outline: 1px solid var(--vscode-focusBorder);
+      outline-offset: -1px;
+      border-radius: 3px;
     }
 
     .settings-surface__scoped-provider-title {
@@ -440,6 +451,43 @@ export const settingsSurfaceStyles = /* css */ `    .settings-surface {
       font-weight: 400;
     }
 
+    .settings-surface__collapse-arrow {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      flex: 0 0 auto;
+      font-size: 9px;
+      line-height: 1;
+      color: var(--vscode-descriptionForeground);
+      transition: transform 120ms ease;
+    }
+    .settings-surface__scoped-provider--collapsed .settings-surface__collapse-arrow {
+      transform: rotate(-90deg);
+    }
+
+    .settings-surface__scoped-provider-filter {
+      display: block;
+      width: 100%;
+      min-width: 0;
+      padding: 4px 7px;
+      font-size: 11px;
+      line-height: 1.35;
+      color: var(--vscode-input-foreground);
+      background: var(--vscode-input-background);
+      border: 1px solid var(--vscode-input-border, transparent);
+      border-radius: 5px;
+      box-sizing: border-box;
+      outline: none;
+    }
+    .settings-surface__scoped-provider-filter:focus {
+      border-color: var(--vscode-focusBorder);
+    }
+    .settings-surface__scoped-provider-filter::placeholder {
+      color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground));
+    }
+
     .settings-surface__scoped-row {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
@@ -454,6 +502,9 @@ export const settingsSurfaceStyles = /* css */ `    .settings-surface {
 
     .settings-surface__scoped-row--disabled {
       opacity: 0.62;
+    }
+    .settings-surface__scoped-row[hidden] {
+      display: none;
     }
 
     .settings-surface__scoped-check {

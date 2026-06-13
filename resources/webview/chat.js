@@ -1905,6 +1905,10 @@
       diffSummaryElement: queryRequired(".composer__diff-summary"),
       diffAddedElement: queryRequired(".composer__diff-added"),
       diffRemovedElement: queryRequired(".composer__diff-removed"),
+      diffFilesElement: queryRequired(".composer__diff-files"),
+      diffFilesBodyElement: queryRequired(".composer__diff-files-body"),
+      diffOpenElement: queryRequired(".composer__diff-open"),
+      diffFilesEmptyElement: queryRequired(".composer__diff-files-empty"),
       streamingBehaviorButtonElements: queryAll(".composer__mode-button"),
       attachButton: queryRequired(".composer__attach"),
       newSessionButton: queryRequired(".composer__add"),
@@ -3146,6 +3150,9 @@
     busySubmitHideTimeout;
     composerDragDepth = 0;
     textareaLayoutSignature = "";
+    promptHistoryIndex;
+    promptHistoryDraft = "";
+    diffDetailsExpanded = false;
     pasteBuffer = new ComposerPasteBuffer();
     addedDiffCounter;
     removedDiffCounter;
@@ -3170,6 +3177,15 @@
       for (const button of this.options.streamingBehaviorButtonElements) {
         button.addEventListener("click", () => this.selectStreamingBehavior(button));
       }
+      this.options.diffSummaryElement.addEventListener("click", (event) => {
+        event.preventDefault();
+        this.toggleDiffDetails();
+      });
+      this.options.diffOpenElement.addEventListener("click", (event) => {
+        event.preventDefault();
+        this.closeDiffDetails();
+        this.options.postMessage({ type: "showCurrentChanges" });
+      });
       this.options.modelElement.addEventListener("click", () => this.modelPicker.toggleMenu());
       this.options.modelMenuElement?.addEventListener("keydown", (event) => this.modelPicker.handleMenuKeydown(event), true);
       this.options.modelSelectElement.addEventListener("change", () => this.modelPicker.selectModel());
@@ -3179,6 +3195,9 @@
         if (this.suggestionMenu.handleKeydown(event)) {
           return;
         }
+        if ((event.key === "ArrowUp" || event.key === "ArrowDown") && this.handlePromptHistoryKeydown(event)) {
+          return;
+        }
         if (event.key === "Enter" && !event.shiftKey) {
           event.preventDefault();
           this.options.form.requestSubmit();
@@ -3186,6 +3205,8 @@
       });
       this.options.textarea.addEventListener("input", () => {
         this.suggestionMenu.clearDismissedSlashQuery();
+        this.promptHistoryIndex = void 0;
+        this.promptHistoryDraft = "";
         this.syncComposer({ preserveBottom: true });
         this.syncSlashMenu();
       });
@@ -3234,6 +3255,11 @@
           this.closeSlashMenu();
         }
       }
+      if (this.diffDetailsExpanded) {
+        if (!this.options.diffSummaryElement.closest(".composer__busy-submit")?.contains(target)) {
+          this.closeDiffDetails();
+        }
+      }
     }
     hasSlashMenuOpen() {
       return this.suggestionMenu.isOpen();
@@ -3256,21 +3282,105 @@
     openModelPicker() {
       this.modelPicker.openPicker();
     }
+    handlePromptHistoryKeydown(event) {
+      if (this.options.getState().settings.values["tauren.promptHistoryReplay"] === "off") {
+        return false;
+      }
+      const textarea2 = this.options.textarea;
+      const atReplayBoundary = event.key === "ArrowUp" ? textarea2.selectionStart === 0 && textarea2.selectionEnd === 0 : this.promptHistoryIndex !== void 0;
+      if (!atReplayBoundary) {
+        return false;
+      }
+      const history = this.getPromptHistory();
+      if (history.length === 0) {
+        return false;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (this.promptHistoryIndex === void 0) {
+        this.promptHistoryDraft = textarea2.value;
+        this.promptHistoryIndex = history.length;
+      }
+      const delta = event.key === "ArrowUp" ? -1 : 1;
+      this.promptHistoryIndex = Math.max(0, Math.min(history.length, this.promptHistoryIndex + delta));
+      textarea2.value = this.promptHistoryIndex === history.length ? this.promptHistoryDraft : history[this.promptHistoryIndex] ?? "";
+      textarea2.selectionStart = textarea2.value.length;
+      textarea2.selectionEnd = textarea2.value.length;
+      this.syncComposer({ preserveBottom: true });
+      return true;
+    }
+    getPromptHistory() {
+      const seen = /* @__PURE__ */ new Set();
+      const prompts = [];
+      for (const message of this.options.getState().messages) {
+        if (message.role !== "user" || typeof message.text !== "string") {
+          continue;
+        }
+        const text = message.text.trim();
+        if (!text || seen.has(text)) {
+          continue;
+        }
+        seen.add(text);
+        prompts.push(text);
+      }
+      return prompts;
+    }
     syncPromptContextBadges() {
       if (!this.options.contextBadgesElement) {
         return;
       }
+      const state2 = this.options.getState();
+      const suggestions = Array.isArray(state2.suggestedContext) ? state2.suggestedContext : [];
       const attachments = this.getPromptContextAttachments();
       const images = this.getPromptImageAttachments();
-      const hasAttachments = attachments.length > 0 || images.length > 0;
+      const hasAttachments = attachments.length > 0 || images.length > 0 || suggestions.length > 0;
       this.options.form.classList.toggle("composer--has-context", hasAttachments);
       this.options.contextBadgesElement.hidden = !hasAttachments;
       this.options.contextBadgesElement.replaceChildren();
+      for (const suggestion of suggestions) {
+        const isAuto = suggestion.isAutoInclude && suggestion.selectionText;
+        const badge = document.createElement("span");
+        badge.className = "composer__context-badge" + (isAuto ? " composer__context-badge--auto" : " composer__context-badge--suggestion");
+        badge.setAttribute("data-suggestion-id", suggestion.id);
+        badge.style.cursor = "pointer";
+        let badgeLabel;
+        if (suggestion.selectionText) {
+          const startLine = suggestion.startLine ?? 1;
+          const endLine = suggestion.endLine ?? startLine;
+          const lineRange = startLine === endLine ? String(startLine) : `${startLine}-${endLine}`;
+          badgeLabel = `${suggestion.basename}:${lineRange}`;
+        } else {
+          badgeLabel = suggestion.basename;
+        }
+        badge.dataset.overflowLabel = isAuto ? badgeLabel : `+ ${badgeLabel}`;
+        badge.dataset.overflowTitle = `${suggestion.filePath} (click to pin)`;
+        badge.addEventListener("mousedown", (mdEvent) => {
+          mdEvent.stopPropagation();
+          mdEvent.preventDefault();
+          const sid = mdEvent.currentTarget.getAttribute("data-suggestion-id");
+          if (sid) {
+            this.options.postMessage({ type: "addSuggestedContext", suggestionId: sid });
+          }
+          this.options.focusPromptInput();
+        });
+        if (!isAuto) {
+          const pin = document.createElement("span");
+          pin.className = "composer__context-pin";
+          pin.textContent = "+";
+          pin.setAttribute("aria-hidden", "true");
+          badge.append(pin);
+        }
+        const label = document.createElement("span");
+        label.className = "composer__context-label";
+        label.textContent = badgeLabel;
+        badge.append(label);
+        this.options.contextBadgesElement.append(badge);
+      }
       for (const attachment of attachments) {
         const badge = document.createElement("span");
         badge.className = "composer__context-badge";
         badge.classList.toggle("composer__context-badge--origin", attachment.source === "origin");
-        const badgeLabel = attachment.source === "origin" ? attachment.label : "Context: " + attachment.label;
+        const badgeLabel = attachment.source === "origin" ? attachment.label : attachment.label;
         badge.dataset.overflowLabel = badgeLabel;
         badge.dataset.overflowTitle = attachment.title || badgeLabel;
         const label = document.createElement("span");
@@ -3284,14 +3394,11 @@
         remove.textContent = "\xD7";
         const tooltip = document.createElement("span");
         tooltip.className = "composer__context-badge-tooltip";
-        const tooltipCode = attachment.xml || badgeLabel;
         const tooltipPre = document.createElement("pre");
         const tooltipCodeElement = document.createElement("code");
-        tooltipCodeElement.className = "language-xml";
-        tooltipCodeElement.textContent = tooltipCode;
+        tooltipCodeElement.textContent = attachment.title || badgeLabel;
         tooltipPre.append(tooltipCodeElement);
         tooltip.append(tooltipPre);
-        requestCodeHighlight(tooltipCodeElement, tooltipCode, "xml");
         badge.append(label, remove, tooltip);
         this.options.contextBadgesElement.append(badge);
       }
@@ -3358,11 +3465,12 @@ ${image.mimeType}, ${formatBytes(image.sizeBytes)}`;
     }
     syncModelLabel() {
       const state2 = this.options.getState();
-      this.options.contextValueElement.textContent = state2.contextUsageLabel;
+      const contextUsageLabel = formatContextUsageLabel(state2);
+      this.options.contextValueElement.textContent = contextUsageLabel;
       this.options.contextTooltipElement.textContent = state2.contextUsageTitle;
       this.options.contextElement.title = state2.contextUsageTitle;
       this.options.contextElement.className = "composer__context" + (state2.contextUsageLevel ? " composer__context--" + state2.contextUsageLevel : "");
-      this.options.contextElement.hidden = state2.contextUsageLabel.length === 0;
+      this.options.contextElement.hidden = contextUsageLabel.length === 0;
       const label = state2.modelLabel || "Select model";
       const modelTooltip = state2.metadataRefreshing ? label + " (refreshing...)" : state2.modelOptions.length === 0 && !state2.busy ? "Load model settings" : label;
       this.modelPicker.syncLabel(label, modelTooltip, state2.busy, state2.metadataRefreshing);
@@ -3608,10 +3716,111 @@ ${image.mimeType}, ${formatBytes(image.sizeBytes)}`;
       if (!state2.busy) {
         return;
       }
+      const queuedBehavior = state2.queuedSteerItems[0]?.behavior;
+      if (queuedBehavior && this.streamingBehavior !== queuedBehavior) {
+        this.streamingBehavior = queuedBehavior;
+      }
       for (const button of this.options.streamingBehaviorButtonElements) {
-        const isActive = button.getAttribute("data-streaming-behavior") === this.streamingBehavior;
+        const behavior = button.getAttribute("data-streaming-behavior");
+        const isActive = behavior === this.streamingBehavior;
+        const isLockedOut = Boolean(queuedBehavior && behavior !== queuedBehavior);
         button.classList.toggle("composer__mode-button--active", isActive);
+        button.disabled = isLockedOut;
         button.setAttribute("aria-pressed", isActive ? "true" : "false");
+        if (isLockedOut) {
+          button.title = "Queued prompts are locked to the current mode until sent.";
+        } else {
+          button.removeAttribute("title");
+        }
+      }
+    }
+    toggleDiffDetails() {
+      this.diffDetailsExpanded = !this.diffDetailsExpanded;
+      this.syncDiffDetails();
+    }
+    closeDiffDetails() {
+      if (!this.diffDetailsExpanded) {
+        return;
+      }
+      this.diffDetailsExpanded = false;
+      this.syncDiffDetails();
+    }
+    syncDiffDetails() {
+      const state2 = this.options.getState();
+      const changesElement = this.options.diffSummaryElement.closest(".composer__changes");
+      if (changesElement) {
+        changesElement.setAttribute("data-expanded", String(this.diffDetailsExpanded));
+      }
+      this.options.diffSummaryElement.setAttribute("aria-expanded", String(this.diffDetailsExpanded));
+      this.options.diffFilesElement.hidden = !this.diffDetailsExpanded;
+      if (this.diffDetailsExpanded) {
+        if (state2.workspaceDiffFilesStale && !state2.workspaceDiffFilesLoading) {
+          this.options.postMessage({ type: "refreshCurrentChangesFiles" });
+        }
+        this.renderDiffFiles();
+      }
+    }
+    renderDiffFiles() {
+      const state2 = this.options.getState();
+      const body = this.options.diffFilesBodyElement;
+      const empty = this.options.diffFilesEmptyElement;
+      const files = state2.workspaceDiffFiles;
+      body.replaceChildren();
+      if (state2.workspaceDiffFilesLoading) {
+        const loadingRow = document.createElement("div");
+        loadingRow.className = "composer__diff-file composer__diff-file--loading";
+        loadingRow.textContent = "Refreshing...";
+        body.append(loadingRow);
+        empty.hidden = true;
+        return;
+      }
+      if (!state2.currentSessionFile) {
+        empty.textContent = "File list available after the session is persisted.";
+        empty.hidden = false;
+        return;
+      }
+      if (files.length === 0) {
+        empty.hidden = false;
+        return;
+      }
+      empty.hidden = true;
+      for (const file of files) {
+        const row = document.createElement("button");
+        row.className = "composer__diff-file";
+        row.type = "button";
+        row.title = file.path;
+        row.setAttribute("role", "listitem");
+        const pathSpan = document.createElement("span");
+        pathSpan.className = "composer__diff-file-path";
+        pathSpan.textContent = file.path;
+        const metaSpan = document.createElement("span");
+        metaSpan.className = "composer__diff-file-meta";
+        if (typeof file.lastTouchedAt === "number") {
+          const timestampSpan = document.createElement("span");
+          timestampSpan.className = "composer__diff-file-timestamp";
+          timestampSpan.textContent = formatDiffFileTouchedTime(file.lastTouchedAt);
+          timestampSpan.title = "Last touched " + formatAbsoluteTimestamp(file.lastTouchedAt);
+          metaSpan.append(timestampSpan);
+        }
+        const statsSpan = document.createElement("span");
+        statsSpan.className = "composer__diff-file-stats";
+        const addedSpan = document.createElement("span");
+        addedSpan.className = "composer__diff-added";
+        addedSpan.textContent = "+" + formatDiffLineCount(file.addedLines);
+        const sep = document.createElement("span");
+        sep.setAttribute("aria-hidden", "true");
+        sep.textContent = "|";
+        const removedSpan = document.createElement("span");
+        removedSpan.className = "composer__diff-removed";
+        removedSpan.textContent = "-" + formatDiffLineCount(file.removedLines);
+        statsSpan.append(addedSpan, sep, removedSpan);
+        metaSpan.append(statsSpan);
+        row.append(pathSpan, metaSpan);
+        row.addEventListener("click", () => {
+          this.closeDiffDetails();
+          this.options.postMessage({ type: "showCurrentChangeFile", path: file.path });
+        });
+        body.append(row);
       }
     }
     syncDiffSummary() {
@@ -3620,9 +3829,16 @@ ${image.mimeType}, ${formatBytes(image.sizeBytes)}`;
       const removedLines = normalizeDiffLineCount(state2.workspaceDiffStats.removedLines);
       updateDiffCounter(this.addedDiffCounter, addedLines, state2.animationsEnabled);
       updateDiffCounter(this.removedDiffCounter, removedLines, state2.animationsEnabled);
-      const label = `Show session changes: +${formatDiffLineCount(addedLines)} | -${formatDiffLineCount(removedLines)}`;
-      this.options.diffSummaryElement.setAttribute("aria-label", label);
-      setTooltipText(this.options.diffSummaryElement, label);
+      const hasChanges = this.hasWorkspaceDiffChanges();
+      const tooltipLabel = this.diffDetailsExpanded ? `Hide changed files: +${formatDiffLineCount(addedLines)} | -${formatDiffLineCount(removedLines)}` : `Show changed files: +${formatDiffLineCount(addedLines)} | -${formatDiffLineCount(removedLines)}`;
+      this.options.diffSummaryElement.setAttribute("aria-label", tooltipLabel);
+      setTooltipText(this.options.diffSummaryElement, tooltipLabel);
+      if (!hasChanges && this.diffDetailsExpanded) {
+        this.closeDiffDetails();
+      }
+      if (this.diffDetailsExpanded) {
+        this.renderDiffFiles();
+      }
     }
     hasWorkspaceDiffChanges() {
       const state2 = this.options.getState();
@@ -3648,6 +3864,7 @@ ${image.mimeType}, ${formatBytes(image.sizeBytes)}`;
       this.busySubmitHideTimeout = setTimeout(() => {
         if (!this.options.getState().busy) {
           busySubmitElement2.hidden = true;
+          this.closeDiffDetails();
         }
       }, 160);
     }
@@ -3679,6 +3896,8 @@ ${image.mimeType}, ${formatBytes(image.sizeBytes)}`;
         state2.busy ? "1" : "0",
         state2.workspaceDiffStats.addedLines,
         state2.workspaceDiffStats.removedLines,
+        state2.workspaceDiffFilesStale ? "1" : "0",
+        state2.workspaceDiffFiles.length,
         promptContextSignature,
         promptImagesSignature
       ].join("");
@@ -3710,6 +3929,31 @@ ${image.mimeType}, ${formatBytes(image.sizeBytes)}`;
     }
     const attachment = value;
     return typeof attachment.id === "string" && typeof attachment.label === "string" && typeof attachment.title === "string" && typeof attachment.mimeType === "string" && typeof attachment.sizeBytes === "number";
+  }
+  function formatContextUsageLabel(state2) {
+    const mode = state2.settings.values["tauren.contextUsageDisplay"];
+    const displayMode = mode === "numbers" || mode === "both" ? mode : "percentage";
+    const percentageLabel = state2.contextUsageLabel;
+    const numberLabel = typeof state2.contextUsageTokens === "number" && typeof state2.contextUsageContextWindow === "number" ? `${formatCompactCount(state2.contextUsageTokens)}/${formatCompactCount(state2.contextUsageContextWindow)}` : extractContextUsageNumberLabel(state2.contextUsageTitle);
+    if (displayMode === "numbers") {
+      return numberLabel || percentageLabel;
+    }
+    if (displayMode === "both") {
+      return percentageLabel && numberLabel ? `${percentageLabel} ${numberLabel}` : percentageLabel || numberLabel;
+    }
+    return percentageLabel;
+  }
+  function formatCompactCount(value) {
+    const rounded = Math.max(0, Math.round(value));
+    if (rounded < 1e3) return String(rounded);
+    if (rounded < 1e4) return `${(rounded / 1e3).toFixed(1)}k`;
+    if (rounded < 1e6) return `${Math.round(rounded / 1e3)}k`;
+    if (rounded < 1e7) return `${(rounded / 1e6).toFixed(1)}M`;
+    return `${Math.round(rounded / 1e6)}M`;
+  }
+  function extractContextUsageNumberLabel(title) {
+    const match = title.match(/(^|\n)(\??\d*(?:\.\d+)?[kM]?\/\d+(?:\.\d+)?[kM]?)(?:\s+context window)?/i);
+    return match?.[2] ?? "";
   }
   function formatBytes(value) {
     if (!Number.isFinite(value) || value < 0) {
@@ -3784,6 +4028,35 @@ ${image.mimeType}, ${formatBytes(image.sizeBytes)}`;
   }
   function getReservedMessagesHeight() {
     return Math.min(72, Math.max(40, Math.floor(window.innerHeight * 0.18)));
+  }
+  function formatDiffFileTouchedTime(timestamp) {
+    const diffMs = Date.now() - timestamp;
+    const absMs = Math.abs(diffMs);
+    const minute = 60 * 1e3;
+    const hour = 60 * minute;
+    const day = 24 * hour;
+    if (absMs < minute) {
+      return "just now";
+    }
+    if (absMs < hour) {
+      return Math.max(1, Math.round(absMs / minute)) + "m ago";
+    }
+    if (absMs < day) {
+      return Math.round(absMs / hour) + "h ago";
+    }
+    if (absMs < 7 * day) {
+      return Math.round(absMs / day) + "d ago";
+    }
+    return new Date(timestamp).toLocaleDateString(void 0, {
+      month: "short",
+      day: "numeric"
+    });
+  }
+  function formatAbsoluteTimestamp(timestamp) {
+    return new Date(timestamp).toLocaleString(void 0, {
+      dateStyle: "medium",
+      timeStyle: "short"
+    });
   }
 
   // src/webview/extensionEditorDialog.ts
@@ -3893,7 +4166,7 @@ ${image.mimeType}, ${formatBytes(image.sizeBytes)}`;
 
   // src/webview/messages/renderPolicy.ts
   function shouldRenderMarkdown(message) {
-    return !message.error && message.role !== "user";
+    return !message.error;
   }
   function shouldRenderQuietEmptyTranscript(state2) {
     return state2.messages.length === 0 && !state2.sessionLoading && state2.settings.values.quietStartup === true;
@@ -3951,6 +4224,12 @@ ${image.mimeType}, ${formatBytes(image.sizeBytes)}`;
       }
       article.append(body);
     }
+    if (message.role === "user" && Array.isArray(message.promptContext) && message.promptContext.length > 0) {
+      const submittedContext = createSubmittedContextListElement(message.promptContext);
+      if (submittedContext.childElementCount > 0) {
+        article.append(submittedContext);
+      }
+    }
     if (canCopyAssistantMessage(message) && typeof messageIndex === "number") {
       article.append(createCopyButtonElement(messageIndex));
     }
@@ -3972,6 +4251,7 @@ ${image.mimeType}, ${formatBytes(image.sizeBytes)}`;
       body.classList.add("message__body--after-activities");
     }
     renderMessageBodyInto(body, message, options);
+    syncSubmittedContextListElement(article, message);
     return true;
   }
   function getRecentActivityIds(activeActivityIds) {
@@ -3986,6 +4266,43 @@ ${image.mimeType}, ${formatBytes(image.sizeBytes)}`;
         map.delete(key);
       }
     }
+  }
+  function syncSubmittedContextListElement(article, message) {
+    const existing = article.querySelector(":scope > .message__submitted-context");
+    if (message.role !== "user" || !Array.isArray(message.promptContext) || message.promptContext.length === 0) {
+      existing?.remove();
+      return;
+    }
+    const next = createSubmittedContextListElement(message.promptContext);
+    if (next.childElementCount === 0) {
+      existing?.remove();
+      return;
+    }
+    existing ? existing.replaceWith(next) : article.append(next);
+  }
+  function createSubmittedContextListElement(promptContext) {
+    const container = document.createElement("div");
+    container.className = "message__submitted-context";
+    container.setAttribute("aria-label", "Submitted context");
+    for (const attachment of promptContext) {
+      const label = getSubmittedContextLabel(attachment);
+      const title = getSubmittedContextTitle(attachment, label);
+      if (!label) {
+        continue;
+      }
+      const pill = document.createElement("span");
+      pill.className = "message__submitted-context-pill";
+      pill.title = title;
+      pill.textContent = label;
+      container.append(pill);
+    }
+    return container;
+  }
+  function getSubmittedContextLabel(attachment) {
+    return typeof attachment.label === "string" && attachment.label ? attachment.label : typeof attachment.title === "string" && attachment.title ? attachment.title : "";
+  }
+  function getSubmittedContextTitle(attachment, fallback) {
+    return typeof attachment.title === "string" && attachment.title ? attachment.title : fallback;
   }
   function renderMessageBodyInto(body, message, options) {
     const text = message.text || "";
@@ -4399,6 +4716,10 @@ ${after}`;
     scrollFollowState = createScrollFollowState();
     savedChatScroll;
     bottomScrollScheduled = false;
+    busyDotsInterval;
+    busyDotsState = 0;
+    spinnerRotationInterval;
+    spinnerRotationDeg = 0;
     renderMessageList() {
       const state2 = this.options.getState();
       if (state2.messages.length === 0) {
@@ -4410,6 +4731,7 @@ ${after}`;
         }
         pruneActivityRenderState(/* @__PURE__ */ new Set());
         pruneDisconnectedMessageRenderState();
+        this.syncScrollToLatestButton();
         return;
       }
       if (this.options.messagesContentElement.querySelector(".empty-state")) {
@@ -4432,17 +4754,28 @@ ${after}`;
       pruneActivityRenderState(getActiveActivityIds(state2.messages));
       pruneDisconnectedMessageRenderState();
       requestCodeHighlightsIn(this.options.messagesContentElement);
+      this.syncScrollToLatestButton();
     }
     syncBusyStatus() {
       const state2 = this.options.getState();
       if (!state2.busy) {
+        this.stopSpinner();
+        this.stopBusyDots();
         this.options.busyStatusElement.hidden = true;
         this.options.busyStatusTextElement.textContent = "";
+        this.options.busyStatusSpinnerElement.style.transform = "";
         return;
       }
-      const nextText = this.getBusyStatusText();
-      if (this.options.busyStatusTextElement.textContent !== nextText) {
-        this.options.busyStatusTextElement.textContent = nextText;
+      this.startSpinner();
+      const activity = this.getLatestRunningActivity();
+      if (!activity) {
+        this.startBusyDots();
+      } else {
+        this.stopBusyDots();
+        const nextText = this.getBusyStatusText();
+        if (this.options.busyStatusTextElement.textContent !== nextText) {
+          this.options.busyStatusTextElement.textContent = nextText;
+        }
       }
       this.options.busyStatusElement.hidden = false;
     }
@@ -4464,6 +4797,7 @@ ${after}`;
         this.getScrollMetrics(),
         messagesBottomThreshold
       );
+      this.syncScrollToLatestButton();
     }
     isMessagesAtBottom() {
       return isScrollAtBottom(this.getScrollMetrics(), messagesBottomThreshold);
@@ -4480,6 +4814,16 @@ ${after}`;
       this.scrollFollowState.followOutput = true;
       this.options.messagesElement.scrollTop = this.options.messagesElement.scrollHeight;
       recordScrollMetrics(this.scrollFollowState, this.getScrollMetrics());
+      this.syncScrollToLatestButton();
+    }
+    syncScrollToLatestButton() {
+      const button = this.options.scrollToLatestButtonElement;
+      if (!button) {
+        return;
+      }
+      const state2 = this.options.getState();
+      const shouldShow = state2.lane === "chat" && state2.chatFace !== "settings" && state2.messages.length > 0 && !this.shouldFollowOutput() && !this.isMessagesAtBottom();
+      button.hidden = !shouldShow;
     }
     scheduleMessagesToBottom() {
       this.scrollMessagesToBottomIfFollowingChat();
@@ -4523,6 +4867,7 @@ ${after}`;
         }
         this.options.messagesElement.scrollTop = saved.scrollTop;
         recordScrollMetrics(this.scrollFollowState, this.getScrollMetrics());
+        this.syncScrollToLatestButton();
       });
     }
     handleMessageClick(event) {
@@ -4747,6 +5092,40 @@ ${after}`;
     getImagesSignature(message) {
       return getImagesSignature(message.images);
     }
+    startSpinner() {
+      if (this.spinnerRotationInterval) {
+        return;
+      }
+      this.spinnerRotationDeg = 0;
+      this.options.busyStatusSpinnerElement.style.transform = "rotate(0deg)";
+      this.spinnerRotationInterval = setInterval(() => {
+        this.spinnerRotationDeg = (this.spinnerRotationDeg + 15) % 360;
+        this.options.busyStatusSpinnerElement.style.transform = `rotate(${this.spinnerRotationDeg}deg)`;
+      }, 33);
+    }
+    stopSpinner() {
+      if (this.spinnerRotationInterval) {
+        clearInterval(this.spinnerRotationInterval);
+        this.spinnerRotationInterval = void 0;
+      }
+    }
+    startBusyDots() {
+      if (this.busyDotsInterval) {
+        return;
+      }
+      this.busyDotsState = 0;
+      this.options.busyStatusTextElement.textContent = getAgentRuntimeWorkingText(this.getBackend());
+      this.busyDotsInterval = setInterval(() => {
+        this.busyDotsState = (this.busyDotsState + 1) % 4;
+        this.options.busyStatusTextElement.textContent = getAgentRuntimeWorkingText(this.getBackend()) + ".".repeat(this.busyDotsState);
+      }, 500);
+    }
+    stopBusyDots() {
+      if (this.busyDotsInterval) {
+        clearInterval(this.busyDotsInterval);
+        this.busyDotsInterval = void 0;
+      }
+    }
     getBusyStatusText() {
       const activity = this.getLatestRunningActivity();
       if (!activity) {
@@ -4775,7 +5154,9 @@ ${after}`;
     scrollMessagesToBottomIfFollowingChat() {
       if (this.options.getState().lane === "chat" && this.shouldFollowOutput()) {
         this.scrollMessagesToBottom();
+        return;
       }
+      this.syncScrollToLatestButton();
     }
     getScrollMetrics() {
       return {
@@ -5392,6 +5773,15 @@ ${after}`;
     { value: "amber", label: "Amber" },
     { value: "matrix", label: "Matrix" }
   ];
+  var contextUsageDisplayOptions = [
+    { value: "percentage", label: "Percentage" },
+    { value: "numbers", label: "Numbers" },
+    { value: "both", label: "Both" }
+  ];
+  var promptHistoryReplayOptions = [
+    { value: "currentSessionSubmitted", label: "Current session submitted prompts" },
+    { value: "off", label: "Off" }
+  ];
   var settingsSections = [
     {
       id: "login",
@@ -5510,6 +5900,38 @@ ${after}`;
       liveBehavior: "immediate"
     },
     {
+      id: "tauren.transcriptMaxRows",
+      owner: "tauren",
+      section: "appearance",
+      label: "Max transcript rows",
+      description: "Limit the number of messages shown in the transcript to improve performance with long conversations.",
+      control: "text",
+      defaultValue: "",
+      helper: "Leave empty to show all messages."
+    },
+    {
+      id: "tauren.contextUsageDisplay",
+      owner: "tauren",
+      section: "appearance",
+      label: "Context usage display",
+      description: "Choose how context window usage is shown beside the model name.",
+      control: "select",
+      options: contextUsageDisplayOptions,
+      defaultValue: "percentage",
+      liveBehavior: "immediate"
+    },
+    {
+      id: "tauren.promptHistoryReplay",
+      owner: "tauren",
+      section: "appearance",
+      label: "Prompt history replay",
+      description: "Choose which prompts Up/Down arrow can replay in the composer.",
+      control: "select",
+      options: promptHistoryReplayOptions,
+      defaultValue: "currentSessionSubmitted",
+      liveBehavior: "immediate"
+    },
+    {
       id: "tauren.customUiTheme",
       owner: "tauren",
       section: "appearance",
@@ -5528,7 +5950,7 @@ ${after}`;
       description: "Show Pi extension widgets above the composer.",
       control: "toggle",
       defaultValue: true,
-      helper: "Sidebar-only setting; turning this off clears current above widgets.",
+      helper: "Sidebar-only setting; turning this off hides current above widgets.",
       liveBehavior: "immediate"
     },
     {
@@ -5539,7 +5961,7 @@ ${after}`;
       description: "Show Pi extension widgets below the composer.",
       control: "toggle",
       defaultValue: true,
-      helper: "Sidebar-only setting; turning this off clears current below widgets.",
+      helper: "Sidebar-only setting; turning this off hides current below widgets.",
       liveBehavior: "immediate"
     },
     {
@@ -5550,7 +5972,7 @@ ${after}`;
       description: "Show one-line Pi extension status updates below the composer.",
       control: "toggle",
       defaultValue: true,
-      helper: "Sidebar-only setting; turning this off clears current statuses.",
+      helper: "Sidebar-only setting; turning this off hides current statuses.",
       liveBehavior: "immediate"
     },
     {
@@ -5714,6 +6136,17 @@ ${after}`;
       helper: "This guardrail does not restrict bash commands.",
       liveBehavior: "immediate",
       danger: true
+    },
+    {
+      id: "tauren.liveAgentChanges",
+      owner: "tauren",
+      section: "workspaceSafety",
+      label: "Live agent changes",
+      description: "Preview Tauren agent edit/write changes in open editors until you keep or discard them.",
+      control: "toggle",
+      defaultValue: false,
+      helper: "Experimental. Takes effect for new Pi engine runs after Reload Pi or a new session.",
+      liveBehavior: "reload"
     },
     {
       id: "tauren.debugPerformance",
@@ -6064,6 +6497,14 @@ ${after}`;
     button.disabled = !canOpenSessionItemMenu(options.session);
     button.innerHTML = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M5 8C5 8.55229 4.55228 9 4 9C3.44772 9 3 8.55229 3 8C3 7.44772 3.44772 7 4 7C4.55228 7 5 7.44772 5 8ZM9 8C9 8.55229 8.55229 9 8 9C7.44772 9 7 8.55229 7 8C7 7.44772 7.44772 7 8 7C8.55229 7 9 7.44772 9 8ZM12 9C12.5523 9 13 8.55229 13 8C13 7.44772 12.5523 7 12 7C11.4477 7 11 7.44772 11 8C11 8.55229 11.4477 9 12 9Z"/></svg><span class="tauren-icon-action-tooltip">Session commands</span>';
     wrap.append(button);
+    const trashButton = document.createElement("button");
+    trashButton.type = "button";
+    trashButton.className = "sessions__trash-button";
+    trashButton.setAttribute("aria-label", "Move session to trash");
+    trashButton.setAttribute("data-session-command", "delete");
+    trashButton.disabled = !canOpenSessionItemMenu(options.session);
+    trashButton.innerHTML = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16"><path fill="currentColor" d="M6 2h4l1 1h3v1H2V3h3l1-1Zm-2 3h8l-.6 9.2A2 2 0 0 1 9.4 16H6.6a2 2 0 0 1-2-1.8L4 5Zm2 1v8h1V6H6Zm3 0v8h1V6H9Z"/></svg><span class="tauren-icon-action-tooltip">Move session to trash</span>';
+    wrap.append(trashButton);
     if (options.openMenuIndex !== options.index) {
       return wrap;
     }
@@ -7302,6 +7743,15 @@ ${after}`;
         this.runSessionItemMenuCommand(index2, sessionMenuItem.getAttribute("data-session-command"));
         return;
       }
+      const trashButton = target?.closest(".sessions__trash-button");
+      if (trashButton) {
+        event.preventDefault();
+        event.stopPropagation();
+        const item2 = trashButton.closest(".sessions__item");
+        const index2 = Number(item2?.getAttribute("data-index"));
+        this.runSessionItemMenuCommand(index2, "delete");
+        return;
+      }
       const item = target?.closest(".sessions__item");
       if (!item) {
         this.closeSessionItemMenus();
@@ -7847,6 +8297,17 @@ ${after}`;
     createSessionSearchElement() {
       const wrap = document.createElement("div");
       wrap.className = "sessions__search";
+      const newButton = document.createElement("button");
+      newButton.className = "sessions__new-button";
+      newButton.type = "button";
+      newButton.innerHTML = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 3V13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M3 8H13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span class="tauren-icon-action-tooltip">New session</span>';
+      newButton.setAttribute("aria-label", "New session");
+      newButton.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.options.postMessage({ type: "newSession" });
+      });
+      wrap.append(newButton);
       const input = document.createElement("input");
       input.className = "sessions__search-input";
       input.type = "search";
@@ -8118,6 +8579,8 @@ ${after}`;
     renderedSignature = "";
     wasVisible = false;
     scopedModelsProviderFilter;
+    scopedModelsCollapsed = /* @__PURE__ */ new Set();
+    scopedModelsFilters = /* @__PURE__ */ new Map();
     attachEventListeners() {
       this.options.settingsBackButton.addEventListener("click", () => this.hideSettings({ focusPrompt: true }));
       this.options.settingsElement.addEventListener("click", (event) => {
@@ -8310,6 +8773,16 @@ ${after}`;
     }
     postScopedModelsUpdate(enabledModelIds) {
       this.options.postMessage({ type: "updateSetting", settingId: "enabledModels", value: enabledModelIds });
+    }
+    updateLocalEnabledModels(normalizedIds) {
+      const state2 = this.options.getState();
+      state2.settings.values.enabledModels = normalizedIds;
+      const newSig = createSettingsSignature(
+        state2.settingsSection,
+        state2,
+        this.scopedModelsProviderFilter
+      );
+      this.renderedSignature = newSig;
     }
     rerenderSettingsSection() {
       this.renderedSignature = "";
@@ -8576,6 +9049,18 @@ ${after}`;
         input.dataset.settingId = definition.id;
         input.value = typeof value === "string" ? value : "";
         input.disabled = definition.readOnly === true;
+        input.addEventListener("keydown", (event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            event.stopPropagation();
+            const currentValue = input.value;
+            this.options.postMessage({ type: "updateSetting", settingId: definition.id, value: currentValue });
+          }
+        });
+        input.addEventListener("blur", () => {
+          const currentValue = input.value;
+          this.options.postMessage({ type: "updateSetting", settingId: definition.id, value: currentValue });
+        });
         wrapper.append(input);
         return wrapper;
       }
@@ -8633,18 +9118,84 @@ ${after}`;
         const groupElement = document.createElement("section");
         groupElement.className = "settings-surface__scoped-provider";
         groupElement.setAttribute("aria-label", `${group.provider} scoped models`);
+        if (this.scopedModelsCollapsed.has(group.provider)) {
+          groupElement.classList.add("settings-surface__scoped-provider--collapsed");
+        }
         const header = document.createElement("div");
         header.className = "settings-surface__scoped-provider-header";
+        header.setAttribute("role", "button");
+        header.setAttribute("tabindex", "0");
+        header.setAttribute("aria-expanded", String(!this.scopedModelsCollapsed.has(group.provider)));
         const title = document.createElement("div");
         title.className = "settings-surface__scoped-provider-title";
-        title.textContent = group.provider;
+        const collapseArrow = document.createElement("span");
+        collapseArrow.className = "settings-surface__collapse-arrow";
+        collapseArrow.textContent = "\u25BC";
+        title.append(collapseArrow);
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = group.provider;
+        title.append(nameSpan);
         const count = document.createElement("span");
         count.className = "settings-surface__scoped-provider-count";
         count.textContent = `${enabledCount}/${providerIds.length} selected`;
         title.append(count);
         header.append(title);
+        header.addEventListener("click", (event) => {
+          if (event.target instanceof HTMLInputElement) {
+            return;
+          }
+          event.preventDefault();
+          const section = header.closest(".settings-surface__scoped-provider");
+          if (!section) {
+            return;
+          }
+          const isCollapsed = section.classList.toggle("settings-surface__scoped-provider--collapsed");
+          header.setAttribute("aria-expanded", String(!isCollapsed));
+          if (isCollapsed) {
+            this.scopedModelsCollapsed.add(group.provider);
+          } else {
+            this.scopedModelsCollapsed.delete(group.provider);
+          }
+        });
+        header.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            header.click();
+          }
+        });
         groupElement.append(header);
-        for (const model of group.models) {
+        const filterInput = document.createElement("input");
+        filterInput.type = "text";
+        filterInput.className = "settings-surface__scoped-provider-filter";
+        filterInput.placeholder = "Filter models\u2026";
+        filterInput.value = this.scopedModelsFilters.get(group.provider) ?? "";
+        let filterTimer;
+        filterInput.addEventListener("input", () => {
+          this.scopedModelsFilters.set(group.provider, filterInput.value);
+          clearTimeout(filterTimer);
+          filterTimer = setTimeout(() => {
+            const query = filterInput.value.toLowerCase();
+            const rows = groupElement.querySelectorAll(".settings-surface__scoped-row");
+            for (const row of rows) {
+              const text = row.textContent?.toLowerCase() ?? "";
+              row.hidden = query.length > 0 && !text.includes(query);
+            }
+          }, 80);
+        });
+        groupElement.append(filterInput);
+        const sortedModels = [...group.models].sort((a, b) => {
+          const aFullId = getModelFullId(a);
+          const bFullId = getModelFullId(b);
+          const aEnabled = selection.allEnabled || selection.enabledIds.includes(aFullId);
+          const bEnabled = selection.allEnabled || selection.enabledIds.includes(bFullId);
+          if (aEnabled !== bEnabled) {
+            return aEnabled ? -1 : 1;
+          }
+          const aName = (a.name || a.id).toLowerCase();
+          const bName = (b.name || b.id).toLowerCase();
+          return aName.localeCompare(bName);
+        });
+        for (const model of sortedModels) {
           const fullId = getModelFullId(model);
           const enabled = selection.allEnabled || selection.enabledIds.includes(fullId);
           const row = document.createElement("div");
@@ -8657,6 +9208,34 @@ ${after}`;
           checkbox.dataset.scopedModelId = fullId;
           checkbox.checked = enabled;
           checkbox.disabled = state2.busy;
+          checkbox.addEventListener("change", (ev) => {
+            ev.stopPropagation();
+            const newChecked = checkbox.checked;
+            row.classList.toggle("settings-surface__scoped-row--disabled", !newChecked);
+            const upBtn = row.querySelector('[data-scoped-model-action="moveUp"]');
+            const downBtn = row.querySelector('[data-scoped-model-action="moveDown"]');
+            if (upBtn) upBtn.disabled = selection.allEnabled || !newChecked;
+            if (downBtn) downBtn.disabled = selection.allEnabled || !newChecked;
+            const checkedEls = groupElement.querySelectorAll(
+              '.settings-surface__scoped-row .settings-surface__scoped-check input[type="checkbox"]:checked'
+            );
+            const countEl = groupElement.querySelector(".settings-surface__scoped-provider-count");
+            if (countEl) {
+              countEl.textContent = `${checkedEls.length}/${providerIds.length} selected`;
+            }
+            const summaryEl = container.querySelector(".settings-surface__card-helper");
+            if (summaryEl) {
+              const currentState = this.options.getState();
+              const currentSelection = getScopedModelSelection(currentState);
+              summaryEl.textContent = newChecked ? `${currentSelection.enabledIds.length + 1}/${currentState.modelOptions.length} models enabled for cycling.` : `${currentSelection.enabledIds.length - 1}/${currentState.modelOptions.length} models enabled for cycling.`;
+            }
+            const curState = this.options.getState();
+            const curSelection = getScopedModelSelection(curState);
+            const nextIds = newChecked ? [...curSelection.enabledIds, fullId] : curSelection.enabledIds.filter((id) => id !== fullId);
+            const normalizedIds = normalizeScopedModelSelection(nextIds, curState.modelOptions);
+            this.updateLocalEnabledModels(normalizedIds);
+            this.postScopedModelsUpdate(normalizedIds);
+          });
           label.append(checkbox, document.createTextNode(model.name || model.id));
           const meta = document.createElement("span");
           meta.className = "settings-surface__scoped-meta";
@@ -8670,6 +9249,14 @@ ${after}`;
           actions.append(moveUp, moveDown);
           row.append(label, meta, actions);
           groupElement.append(row);
+        }
+        if (this.scopedModelsFilters.get(group.provider)) {
+          const query = filterInput.value.toLowerCase();
+          const rows = groupElement.querySelectorAll(".settings-surface__scoped-row");
+          for (const row of rows) {
+            const text = row.textContent?.toLowerCase() ?? "";
+            row.hidden = query.length > 0 && !text.includes(query);
+          }
         }
         list.append(groupElement);
       }
@@ -8829,8 +9416,13 @@ ${after}`;
     contextUsageLabel: "",
     contextUsageTitle: "",
     contextUsageLevel: "",
+    contextUsageTokens: void 0,
+    contextUsageContextWindow: void 0,
     metadataRefreshing: false,
     workspaceDiffStats: { addedLines: 0, removedLines: 0 },
+    workspaceDiffFiles: [],
+    workspaceDiffFilesLoading: false,
+    workspaceDiffFilesStale: true,
     slashCommands: [],
     slashCommandsRefreshing: false,
     outputColors: true,
@@ -8845,6 +9437,9 @@ ${after}`;
     welcomeDismissed: false,
     promptContext: [],
     promptImages: [],
+    suggestedContext: [],
+    queuedSteerText: "",
+    queuedSteerItems: [],
     composerText: "",
     composerTextRevision: 0,
     composerTextMode: "replace",
@@ -8907,7 +9502,12 @@ ${after}`;
       contextUsageLabel: "",
       contextUsageTitle: "",
       contextUsageLevel: "",
+      contextUsageTokens: void 0,
+      contextUsageContextWindow: void 0,
       workspaceDiffStats: { addedLines: 0, removedLines: 0 },
+      workspaceDiffFiles: [],
+      workspaceDiffFilesLoading: false,
+      workspaceDiffFilesStale: true,
       composerPaste: void 0,
       lane: "chat",
       chatFace: "main",
@@ -8981,8 +9581,13 @@ ${after}`;
       contextUsageLabel: typeof record.contextUsageLabel === "string" ? record.contextUsageLabel : "",
       contextUsageTitle: typeof record.contextUsageTitle === "string" ? record.contextUsageTitle : "",
       contextUsageLevel: typeof record.contextUsageLevel === "string" ? record.contextUsageLevel : "",
+      contextUsageTokens: parseOptionalNumber(record.contextUsageTokens),
+      contextUsageContextWindow: parseOptionalNumber(record.contextUsageContextWindow),
       metadataRefreshing: Boolean(record.metadataRefreshing),
       workspaceDiffStats: parseWorkspaceDiffStats(record.workspaceDiffStats),
+      workspaceDiffFiles: parseWorkspaceDiffFiles(record.workspaceDiffFiles),
+      workspaceDiffFilesLoading: Boolean(record.workspaceDiffFilesLoading),
+      workspaceDiffFilesStale: typeof record.workspaceDiffFilesStale === "boolean" ? record.workspaceDiffFilesStale : true,
       slashCommands: Array.isArray(record.slashCommands) ? record.slashCommands : [],
       slashCommandsRefreshing: Boolean(record.slashCommandsRefreshing),
       outputColors: typeof record.outputColors === "boolean" ? record.outputColors : true,
@@ -8997,6 +9602,9 @@ ${after}`;
       welcomeDismissed: Boolean(record.welcomeDismissed),
       promptContext: Array.isArray(record.promptContext) ? record.promptContext : [],
       promptImages: parsePromptImages(record.promptImages),
+      suggestedContext: Array.isArray(record.suggestedContext) ? record.suggestedContext : [],
+      queuedSteerText: typeof record.queuedSteerText === "string" ? record.queuedSteerText : "",
+      queuedSteerItems: parseQueuedSteerItems(record.queuedSteerItems, record.queuedSteerText),
       composerText: typeof record.composerText === "string" ? record.composerText : "",
       composerTextRevision: typeof record.composerTextRevision === "number" ? record.composerTextRevision : 0,
       composerTextMode: record.composerTextMode === "append" ? "append" : "replace",
@@ -9004,7 +9612,7 @@ ${after}`;
       lane: parseWebviewLane(record.lane, "chat"),
       chatFace: parseChatFace(record.chatFace, parseWebviewLane(record.lane, "chat")),
       settingsSection: parseWebviewSettingsSection(record.settingsSection, "appearance"),
-      settings: parseSettingsState(record.settings),
+      settings: parseSettingsState(record.settings, previousState?.settings),
       auth: parseAuthState(record.auth),
       kwardQuestion: parseKwardQuestion(record.kwardQuestion),
       sessions: Array.isArray(record.sessions) ? record.sessions : [],
@@ -9093,6 +9701,20 @@ ${after}`;
   }
   function isPromptImageAttachment2(value) {
     return isRecord(value) && typeof value.id === "string" && typeof value.label === "string" && typeof value.title === "string" && typeof value.mimeType === "string" && typeof value.sizeBytes === "number";
+  }
+  function parseQueuedSteerItems(value, fallbackText) {
+    if (Array.isArray(value)) {
+      return value.flatMap((item) => {
+        if (!isRecord(item) || typeof item.text !== "string" || item.behavior !== "steer" && item.behavior !== "followUp") {
+          return [];
+        }
+        return [{ text: item.text, behavior: item.behavior }];
+      });
+    }
+    return typeof fallbackText === "string" && fallbackText ? [{ text: fallbackText, behavior: "steer" }] : [];
+  }
+  function parseOptionalNumber(value) {
+    return typeof value === "number" && Number.isFinite(value) ? value : void 0;
   }
   function parseComposerPaste(value) {
     if (!isRecord(value) || typeof value.text !== "string" || typeof value.revision !== "number") {
@@ -9191,9 +9813,9 @@ ${after}`;
   function isAuthProgress(value) {
     return isRecord(value) && typeof value.message === "string" && (!("providerId" in value) || typeof value.providerId === "string") && (!("url" in value) || typeof value.url === "string") && (!("userCode" in value) || typeof value.userCode === "string") && (!("verificationUri" in value) || typeof value.verificationUri === "string");
   }
-  function parseSettingsState(value) {
+  function parseSettingsState(value, fallback) {
     if (!isRecord(value)) {
-      return { values: {} };
+      return fallback ?? { values: {} };
     }
     const parsedValues = {};
     const values = isRecord(value.values) ? value.values : {};
@@ -9236,6 +9858,29 @@ ${after}`;
       return previousMessages;
     }
     return applyWebviewMessagePatch(previousMessages, patch);
+  }
+  function parseWorkspaceDiffFiles(value) {
+    if (!Array.isArray(value)) {
+      return [];
+    }
+    const files = [];
+    for (const entry of value) {
+      if (!isRecord(entry)) {
+        continue;
+      }
+      const path = typeof entry.path === "string" ? entry.path : "";
+      if (!path) {
+        continue;
+      }
+      const lastTouchedAt = typeof entry.lastTouchedAt === "number" && Number.isFinite(entry.lastTouchedAt) ? entry.lastTouchedAt : void 0;
+      files.push({
+        path,
+        addedLines: normalizeDiffLineCount(entry.addedLines),
+        removedLines: normalizeDiffLineCount(entry.removedLines),
+        ...typeof lastTouchedAt === "number" ? { lastTouchedAt } : {}
+      });
+    }
+    return files.sort((left, right) => left.path.localeCompare(right.path));
   }
   function parseWorkspaceDiffStats(value) {
     if (!isRecord(value)) {
@@ -9377,6 +10022,10 @@ ${after}`;
     diffSummaryElement,
     diffAddedElement,
     diffRemovedElement,
+    diffFilesElement,
+    diffFilesBodyElement,
+    diffOpenElement,
+    diffFilesEmptyElement,
     streamingBehaviorButtonElements,
     attachButton,
     newSessionButton,
@@ -9404,6 +10053,62 @@ ${after}`;
   busyStatusElement.append(busyStatusSpinnerElement, busyStatusTextElement);
   messagesContentElement.replaceChildren(...Array.from(messagesElement.childNodes));
   messagesElement.append(messagesContentElement, busyStatusElement);
+  var scrollToLatestButtonElement = document.createElement("button");
+  scrollToLatestButtonElement.className = "messages-scroll-latest";
+  scrollToLatestButtonElement.type = "button";
+  scrollToLatestButtonElement.hidden = true;
+  scrollToLatestButtonElement.setAttribute("aria-label", "Jump to latest message");
+  scrollToLatestButtonElement.textContent = "\u2193";
+  scrollToLatestButtonElement.addEventListener("click", () => messagesController.scrollMessagesToBottom());
+  messagesElement.after(scrollToLatestButtonElement);
+  var queuedSteerElement = document.createElement("div");
+  queuedSteerElement.className = "queued-steer";
+  queuedSteerElement.hidden = true;
+  var queuedSteerPrevButton = document.createElement("button");
+  queuedSteerPrevButton.className = "queued-steer__nav queued-steer__nav--prev";
+  queuedSteerPrevButton.textContent = "\u2039";
+  queuedSteerPrevButton.setAttribute("type", "button");
+  queuedSteerPrevButton.setAttribute("aria-label", "Previous queued prompt");
+  queuedSteerPrevButton.addEventListener("click", () => shiftQueuedSteerIndex(-1));
+  var queuedSteerPositionElement = document.createElement("span");
+  queuedSteerPositionElement.className = "queued-steer__position";
+  var queuedSteerNextButton = document.createElement("button");
+  queuedSteerNextButton.className = "queued-steer__nav queued-steer__nav--next";
+  queuedSteerNextButton.textContent = "\u203A";
+  queuedSteerNextButton.setAttribute("type", "button");
+  queuedSteerNextButton.setAttribute("aria-label", "Next queued prompt");
+  queuedSteerNextButton.addEventListener("click", () => shiftQueuedSteerIndex(1));
+  var queuedSteerTextElement = document.createElement("span");
+  queuedSteerTextElement.className = "queued-steer__text";
+  var queuedSteerInputElement = document.createElement("input");
+  queuedSteerInputElement.className = "queued-steer__input";
+  queuedSteerInputElement.type = "text";
+  queuedSteerInputElement.hidden = true;
+  queuedSteerInputElement.setAttribute("aria-label", "Edit queued steer");
+  var queuedSteerEditButton = document.createElement("button");
+  queuedSteerEditButton.className = "queued-steer__edit";
+  queuedSteerEditButton.textContent = "Edit";
+  queuedSteerEditButton.setAttribute("type", "button");
+  queuedSteerEditButton.addEventListener("click", () => {
+    setQueuedSteerEditing(true);
+  });
+  var queuedSteerCancelButton = document.createElement("button");
+  queuedSteerCancelButton.className = "queued-steer__cancel";
+  queuedSteerCancelButton.textContent = "Discard all";
+  queuedSteerCancelButton.setAttribute("type", "button");
+  queuedSteerCancelButton.addEventListener("click", () => {
+    vscode.postMessage({ type: "cancelQueuedSteer" });
+  });
+  queuedSteerInputElement.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") {
+      return;
+    }
+    event.preventDefault();
+    saveQueuedSteerEdit();
+  });
+  queuedSteerInputElement.addEventListener("blur", () => saveQueuedSteerEdit());
+  queuedSteerElement.append(queuedSteerPrevButton, queuedSteerPositionElement, queuedSteerNextButton, queuedSteerTextElement, queuedSteerInputElement, queuedSteerEditButton, queuedSteerCancelButton);
+  messagesElement.after(queuedSteerElement);
   var kwardQuestionElement = document.createElement("section");
   kwardQuestionElement.className = "kward-question";
   kwardQuestionElement.hidden = true;
@@ -9415,6 +10120,8 @@ ${after}`;
   var state = { ...initialWebviewState };
   var kwardQuestionUiState;
   var renderedKwardQuestionSignature = "";
+  var queuedSteerEditing = false;
+  var queuedSteerIndex = 0;
   var toolsExpanded = false;
   var toastHideTimeout;
   var pendingRenderFrame;
@@ -9458,7 +10165,9 @@ ${after}`;
     messagesElement,
     messagesContentElement,
     busyStatusElement,
-    busyStatusTextElement
+    busyStatusTextElement,
+    busyStatusSpinnerElement,
+    scrollToLatestButtonElement
   });
   transcriptSearchController = new TranscriptSearchController({
     messagesElement,
@@ -9479,6 +10188,10 @@ ${after}`;
     diffSummaryElement,
     diffAddedElement,
     diffRemovedElement,
+    diffFilesElement,
+    diffFilesBodyElement,
+    diffOpenElement,
+    diffFilesEmptyElement,
     streamingBehaviorButtonElements,
     slashMenuElement,
     contextBadgesElement,
@@ -9526,7 +10239,6 @@ ${after}`;
   extensionEditorDialogController.attachEventListeners();
   helpCloseButton.addEventListener("click", () => closeHelpOverlay());
   newSessionButton.addEventListener("click", startNewSession);
-  diffSummaryElement.addEventListener("click", showCurrentChanges);
   messagesElement.addEventListener("click", (event) => messagesController.handleMessageClick(event));
   messagesElement.addEventListener("scroll", () => messagesController.handleMessagesScroll());
   window.addEventListener("message", (event) => {
@@ -9676,6 +10388,11 @@ ${after}`;
     if (handleKwardQuestionGlobalKeydown(event)) {
       return;
     }
+    if (state.queuedSteerText && event.key === "Escape") {
+      event.preventDefault();
+      vscode.postMessage({ type: "cancelQueuedSteer" });
+      return;
+    }
     if (transcriptSearchController.handleGlobalKeydown(event)) {
       composerController.closeSlashMenu();
       composerController.closeModelMenu();
@@ -9706,10 +10423,6 @@ ${after}`;
     composerController.syncComposer({ preserveBottom: true });
     customUiController.handleResize();
   });
-  function showCurrentChanges() {
-    vscode.postMessage({ type: "showCurrentChanges" });
-    focusPromptInput();
-  }
   function refreshMetadata() {
     vscode.postMessage({ type: "refreshMetadata" });
   }
@@ -9881,6 +10594,8 @@ ${after}`;
     measureRenderBoundary("transcript.render", () => messagesController.renderMessageList());
     transcriptSearchController.syncForRender();
     messagesController.syncBusyStatus();
+    syncQueuedSteer();
+    messagesController.syncScrollToLatestButton();
     composerController.syncModelLabel();
     composerController.syncPromptContextBadges();
     if (!customUiController.isActive() && !extensionEditorDialogController.isActive()) {
@@ -10327,12 +11042,14 @@ ${after}`;
     }
   }
   function syncBusySubmitPlacement(aboveWidgets) {
-    widgetBusySlotElement.hidden = true;
     if (aboveWidgets) {
+      widgetBusySlotElement.hidden = true;
       return;
     }
-    if (busySubmitElement.parentElement !== form) {
-      busySubmitHomeMarker.parentNode?.insertBefore(busySubmitElement, busySubmitHomeMarker);
+    const shouldShowBusySubmitSlot = state.busy || state.workspaceDiffStats.addedLines > 0 || state.workspaceDiffStats.removedLines > 0;
+    widgetBusySlotElement.hidden = !shouldShowBusySubmitSlot;
+    if (busySubmitElement.parentElement !== widgetBusySlotElement) {
+      widgetBusySlotElement.append(busySubmitElement);
     }
   }
   function scheduleExtensionWidgetDimensionsPost(container, widgets) {
@@ -10402,21 +11119,95 @@ ${after}`;
   function isExtensionMonospaceFontEnabled() {
     return state.settings.values["tauren.extensions.monospaceFontEnabled"] === true;
   }
+  function syncQueuedSteer() {
+    const queuedItems = getQueuedSteerItems();
+    const currentItem = queuedItems[queuedSteerIndex];
+    if (currentItem) {
+      queuedSteerIndex = Math.min(queuedSteerIndex, queuedItems.length - 1);
+      queuedSteerPositionElement.textContent = `${queuedSteerIndex + 1}/${queuedItems.length}`;
+      queuedSteerTextElement.textContent = currentItem.text;
+      if (!queuedSteerEditing && queuedSteerInputElement.value !== currentItem.text) {
+        queuedSteerInputElement.value = currentItem.text;
+      }
+      queuedSteerPrevButton.disabled = queuedItems.length <= 1;
+      queuedSteerNextButton.disabled = queuedItems.length <= 1;
+      queuedSteerElement.hidden = false;
+      syncQueuedSteerEditMode();
+    } else {
+      queuedSteerEditing = false;
+      queuedSteerIndex = 0;
+      queuedSteerElement.hidden = true;
+      queuedSteerInputElement.value = "";
+      syncQueuedSteerEditMode();
+    }
+  }
+  function getQueuedSteerItems() {
+    return state.queuedSteerItems.length > 0 ? state.queuedSteerItems : state.queuedSteerText ? [{ text: state.queuedSteerText, behavior: "steer" }] : [];
+  }
+  function shiftQueuedSteerIndex(delta) {
+    const queuedItems = getQueuedSteerItems();
+    if (queuedItems.length <= 1) {
+      return;
+    }
+    if (queuedSteerEditing) {
+      saveQueuedSteerEdit();
+    }
+    queuedSteerIndex = (queuedSteerIndex + delta + queuedItems.length) % queuedItems.length;
+    syncQueuedSteer();
+  }
+  function setQueuedSteerEditing(editing) {
+    const currentItem = getQueuedSteerItems()[queuedSteerIndex];
+    if (!currentItem) {
+      return;
+    }
+    queuedSteerEditing = editing;
+    if (editing) {
+      queuedSteerInputElement.value = currentItem.text;
+    }
+    syncQueuedSteerEditMode();
+    if (editing) {
+      requestAnimationFrame(() => {
+        queuedSteerInputElement.focus();
+        queuedSteerInputElement.select();
+      });
+    }
+  }
+  function saveQueuedSteerEdit() {
+    const currentItem = getQueuedSteerItems()[queuedSteerIndex];
+    if (!queuedSteerEditing || !currentItem) {
+      return;
+    }
+    const text = queuedSteerInputElement.value.trim();
+    queuedSteerEditing = false;
+    syncQueuedSteerEditMode();
+    if (text && text !== currentItem.text) {
+      vscode.postMessage({ type: "editQueuedSteer", index: queuedSteerIndex, text });
+    } else {
+      queuedSteerInputElement.value = currentItem.text;
+    }
+  }
+  function syncQueuedSteerEditMode() {
+    queuedSteerTextElement.hidden = queuedSteerEditing;
+    queuedSteerInputElement.hidden = !queuedSteerEditing;
+    queuedSteerEditButton.hidden = queuedSteerEditing;
+  }
   function syncExtensionStatus(hiddenBySurface, options = {}) {
-    const statusEnabled = areExtensionStatusBarEnabled();
+    const statusEnabled = areExtensionStatusBarEnabled() && areExtensionBelowWidgetsEnabled();
     const reserveLayout = Boolean(options.reserveLayout);
     const placeholderFooter = provisionalExtensionUiSnapshot?.footerPending === true;
     const footerLine = statusEnabled ? state.extensionFooter?.line : void 0;
     const text = statusEnabled && !placeholderFooter ? footerLine !== void 0 ? footerLine : state.extensionStatus.map((entry) => entry.text.trim()).filter(Boolean).join("  \u2022  ") : "";
     const hasStatusSlot = statusEnabled && (!hiddenBySurface || reserveLayout);
+    const isStatusSlotVisible = hasStatusSlot;
+    const isStatusClassVisible = hasStatusSlot;
     const hasAccessibleText = !hiddenBySurface && text.length > 0 && !placeholderFooter;
     composerStatusTextElement.replaceChildren();
     renderAnsiTextInto(composerStatusTextElement, text, state.outputColors, { suppressBackgrounds: true });
     renderAnsiSpinnersInto(composerStatusTextElement, state.animationsEnabled);
-    composerStatusElement.hidden = !hasStatusSlot;
+    composerStatusElement.hidden = !isStatusSlotVisible;
     composerStatusElement.inert = hiddenBySurface;
     composerStatusElement.setAttribute("aria-hidden", hasAccessibleText ? "false" : "true");
-    viewElement.classList.toggle("tauren-view--has-extension-status", hasStatusSlot);
+    viewElement.classList.toggle("tauren-view--has-extension-status", isStatusClassVisible);
     if (hasStatusSlot && hasAccessibleText && footerLine !== void 0) {
       scheduleExtensionFooterDimensionsPost();
     } else {

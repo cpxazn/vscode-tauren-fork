@@ -106,6 +106,7 @@ function createFakeClient(options: FakeClientOptions = {}): FakeClient {
       return () => undefined;
     },
     async prompt() {},
+    async clearQueue() { return { steering: [], followUp: [] }; },
     async abort() {},
     async reload() {},
     isRunning() {

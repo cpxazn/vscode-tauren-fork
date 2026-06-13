@@ -27,6 +27,9 @@ suite('Webview state helpers', () => {
     assert.deepStrictEqual(initialWebviewState.auth, { providers: [] });
     assert.deepStrictEqual(initialWebviewState.promptImages, []);
     assert.deepStrictEqual(initialWebviewState.sessions, []);
+    assert.deepStrictEqual(initialWebviewState.workspaceDiffFiles, []);
+    assert.strictEqual(initialWebviewState.workspaceDiffFilesLoading, false);
+    assert.strictEqual(initialWebviewState.workspaceDiffFilesStale, true);
   });
 
   test('parses state messages with safe defaults', () => {
@@ -133,6 +136,37 @@ suite('Webview state helpers', () => {
     const settingsParsed = parseWebviewStateMessage({ lane: 'chat', chatFace: 'settings' });
     assert.strictEqual(settingsParsed.lane, 'chat');
     assert.strictEqual(settingsParsed.chatFace, 'settings');
+  });
+
+  test('parses diff file timestamps and sorts files by path', () => {
+    const parsed = parseWebviewStateMessage({
+      workspaceDiffFiles: [
+        { path: 'src/z.ts', addedLines: 1, removedLines: 0, lastTouchedAt: 200 },
+        { path: 'src/a.ts', addedLines: 2, removedLines: 1, lastTouchedAt: 100 }
+      ]
+    });
+
+    assert.deepStrictEqual(parsed.workspaceDiffFiles, [
+      { path: 'src/a.ts', addedLines: 2, removedLines: 1, lastTouchedAt: 100 },
+      { path: 'src/z.ts', addedLines: 1, removedLines: 0, lastTouchedAt: 200 }
+    ]);
+  });
+
+  test('preserves previous settings when a state update omits settings payload', () => {
+    const previous = parseWebviewStateMessage({
+      messages: [],
+      busy: false,
+      settings: {
+        values: {
+          'tauren.contextUsageDisplay': 'numbers',
+          'tauren.extensions.belowWidgetsEnabled': false
+        }
+      }
+    });
+    const parsed = parseWebviewStateMessage({ messages: [], busy: false }, previous);
+
+    assert.strictEqual(parsed.settings.values['tauren.contextUsageDisplay'], 'numbers');
+    assert.strictEqual(parsed.settings.values['tauren.extensions.belowWidgetsEnabled'], false);
   });
 
   test('applies message patches and preserves omitted image payloads', () => {

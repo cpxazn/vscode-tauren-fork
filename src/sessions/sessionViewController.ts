@@ -52,6 +52,7 @@ type SessionViewControllerOptions = Pick<
   | 'renameOpenSession'
   | 'showNotification'
   | 'showSessionChanges'
+  | 'showSessionFileChanges'
   | 'showToast'
 > & {
   initialSessionFile?: string;
@@ -593,6 +594,32 @@ export class SessionViewController {
 
     const session = this.sessions.find((entry) => normalizeSessionPath(entry.path) === normalizeSessionPath(this.sessionFile));
     await this.showSessionChanges(session ?? createFallbackSessionItem(this.sessionFile));
+  }
+
+  public async showCurrentSessionChangeFile(filePath: string): Promise<void> {
+    const sessionFile = this.sessionFile;
+
+    if (!sessionFile) {
+      this.options.showNotification('No persisted session changes are available yet.', 'info');
+      return;
+    }
+
+    const trimmedFilePath = filePath.trim();
+
+    if (!trimmedFilePath) {
+      this.options.showNotification('Could not determine which changed file to open.', 'warning');
+      return;
+    }
+
+    const currentSession = this.sessions.find((entry) => normalizeSessionPath(entry.path) === normalizeSessionPath(sessionFile));
+    const session = currentSession ?? createFallbackSessionItem(sessionFile as string);
+
+    if (this.options.showSessionFileChanges) {
+      await this.options.showSessionFileChanges(session.path, getSessionDisplayName(session, session.path), trimmedFilePath);
+      return;
+    }
+
+    await this.showSessionChanges(session);
   }
 
   public applyCurrentSessionFile(sessionFile: string | undefined): boolean {

@@ -16,6 +16,8 @@ export class SettingsPaneController {
   private renderedSignature = '';
   private wasVisible = false;
   private scopedModelsProviderFilter: string | undefined;
+  private scopedModelsCollapsed = new Set<string>();
+  private scopedModelsFilters = new Map<string, string>();
 
   public constructor(private readonly options: SettingsPaneControllerOptions) {}
 
@@ -268,6 +270,19 @@ export class SettingsPaneController {
 
   private postScopedModelsUpdate(enabledModelIds: string[]): void {
     this.options.postMessage({ type: 'updateSetting', settingId: 'enabledModels', value: enabledModelIds });
+  }
+
+  private updateLocalEnabledModels(normalizedIds: string[]): void {
+    const state = this.options.getState();
+    state.settings.values.enabledModels = normalizedIds;
+    // Update rendered signature so the next state update from the extension host
+    // matches and the re-render is skipped.
+    const newSig = createSettingsSignature(
+      state.settingsSection,
+      state,
+      this.scopedModelsProviderFilter
+    );
+    this.renderedSignature = newSig;
   }
 
   private rerenderSettingsSection(): void {
@@ -596,6 +611,20 @@ export class SettingsPaneController {
       input.dataset.settingId = definition.id;
       input.value = typeof value === 'string' ? value : '';
       input.disabled = definition.readOnly === true;
+      // Save on Enter key or blur. The delegated change handler on settingsElement
+      // also fires on blur, but Enter does not fire change for text inputs.
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          event.stopPropagation();
+          const currentValue = input.value;
+          this.options.postMessage({ type: 'updateSetting', settingId: definition.id, value: currentValue });
+        }
+      });
+      input.addEventListener('blur', () => {
+        const currentValue = input.value;
+        this.options.postMessage({ type: 'updateSetting', settingId: definition.id, value: currentValue });
+      });
       wrapper.append(input);
       return wrapper;
     }
@@ -671,21 +700,94 @@ export class SettingsPaneController {
       const groupElement = document.createElement('section');
       groupElement.className = 'settings-surface__scoped-provider';
       groupElement.setAttribute('aria-label', `${group.provider} scoped models`);
+      if (this.scopedModelsCollapsed.has(group.provider)) {
+        groupElement.classList.add('settings-surface__scoped-provider--collapsed');
+      }
 
+      // ── Provider header (clickable to collapse/expand) ──
       const header = document.createElement('div');
       header.className = 'settings-surface__scoped-provider-header';
+      header.setAttribute('role', 'button');
+      header.setAttribute('tabindex', '0');
+      header.setAttribute('aria-expanded', String(!this.scopedModelsCollapsed.has(group.provider)));
       const title = document.createElement('div');
       title.className = 'settings-surface__scoped-provider-title';
-      title.textContent = group.provider;
+
+      const collapseArrow = document.createElement('span');
+      collapseArrow.className = 'settings-surface__collapse-arrow';
+      collapseArrow.textContent = '\u25BC'; // ▼
+      title.append(collapseArrow);
+
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = group.provider;
+      title.append(nameSpan);
+
       const count = document.createElement('span');
       count.className = 'settings-surface__scoped-provider-count';
       count.textContent = `${enabledCount}/${providerIds.length} selected`;
       title.append(count);
 
       header.append(title);
+
+      // Toggle collapse on click (but not when clicking a checkbox/input)
+      header.addEventListener('click', (event) => {
+        if (event.target instanceof HTMLInputElement) { return; }
+        event.preventDefault();
+        const section = header.closest('.settings-surface__scoped-provider');
+        if (!section) { return; }
+        const isCollapsed = section.classList.toggle('settings-surface__scoped-provider--collapsed');
+        header.setAttribute('aria-expanded', String(!isCollapsed));
+        if (isCollapsed) {
+          this.scopedModelsCollapsed.add(group.provider);
+        } else {
+          this.scopedModelsCollapsed.delete(group.provider);
+        }
+      });
+      // Keyboard toggle via Enter/Space
+      header.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          header.click();
+        }
+      });
+
       groupElement.append(header);
 
-      for (const model of group.models) {
+      // ── Quick filter text box (shown for every provider) ──
+      const filterInput = document.createElement('input');
+      filterInput.type = 'text';
+      filterInput.className = 'settings-surface__scoped-provider-filter';
+      filterInput.placeholder = 'Filter models\u2026';
+      filterInput.value = this.scopedModelsFilters.get(group.provider) ?? '';
+      // Debounced filter: only runs after the user pauses typing (~80ms)
+      let filterTimer: ReturnType<typeof setTimeout> | undefined;
+      filterInput.addEventListener('input', () => {
+        this.scopedModelsFilters.set(group.provider, filterInput.value);
+        clearTimeout(filterTimer);
+        filterTimer = setTimeout(() => {
+          const query = filterInput.value.toLowerCase();
+          const rows = groupElement.querySelectorAll<HTMLElement>('.settings-surface__scoped-row');
+          for (const row of rows) {
+            const text = row.textContent?.toLowerCase() ?? '';
+            row.hidden = query.length > 0 && !text.includes(query);
+          }
+        }, 80);
+      });
+      groupElement.append(filterInput);
+
+      // ── Sort: selected first (alphabetical), unselected second (alphabetical) ──
+      const sortedModels = [...group.models].sort((a, b) => {
+        const aFullId = getModelFullId(a);
+        const bFullId = getModelFullId(b);
+        const aEnabled = selection.allEnabled || selection.enabledIds.includes(aFullId);
+        const bEnabled = selection.allEnabled || selection.enabledIds.includes(bFullId);
+        if (aEnabled !== bEnabled) { return aEnabled ? -1 : 1; }
+        const aName = (a.name || a.id).toLowerCase();
+        const bName = (b.name || b.id).toLowerCase();
+        return aName.localeCompare(bName);
+      });
+
+      for (const model of sortedModels) {
         const fullId = getModelFullId(model);
         const enabled = selection.allEnabled || selection.enabledIds.includes(fullId);
         const row = document.createElement('div');
@@ -699,6 +801,48 @@ export class SettingsPaneController {
         checkbox.dataset.scopedModelId = fullId;
         checkbox.checked = enabled;
         checkbox.disabled = state.busy;
+        // Optimistic toggle: update DOM + local state immediately and stop
+        // propagation to prevent the delegated handler (which would trigger a
+        // full section re-render on the extension host response).
+        checkbox.addEventListener('change', (ev) => {
+          ev.stopPropagation();
+          const newChecked = checkbox.checked;
+          // Update row disabled state
+          row.classList.toggle('settings-surface__scoped-row--disabled', !newChecked);
+          // Update move buttons
+          const upBtn = row.querySelector<HTMLButtonElement>('[data-scoped-model-action="moveUp"]');
+          const downBtn = row.querySelector<HTMLButtonElement>('[data-scoped-model-action="moveDown"]');
+          if (upBtn) upBtn.disabled = selection.allEnabled || !newChecked;
+          if (downBtn) downBtn.disabled = selection.allEnabled || !newChecked;
+          // Update provider count
+          const checkedEls = groupElement.querySelectorAll<HTMLInputElement>(
+            '.settings-surface__scoped-row .settings-surface__scoped-check input[type="checkbox"]:checked'
+          );
+          const countEl = groupElement.querySelector('.settings-surface__scoped-provider-count');
+          if (countEl) {
+            countEl.textContent = `${checkedEls.length}/${providerIds.length} selected`;
+          }
+          // Update top summary
+          const summaryEl = container.querySelector('.settings-surface__card-helper');
+          if (summaryEl) {
+            const currentState = this.options.getState();
+            const currentSelection = getScopedModelSelection(currentState);
+            summaryEl.textContent = newChecked
+              ? `${currentSelection.enabledIds.length + 1}/${currentState.modelOptions.length} models enabled for cycling.`
+              : `${currentSelection.enabledIds.length - 1}/${currentState.modelOptions.length} models enabled for cycling.`;
+          }
+          // Compute next IDs before mutating local state
+          const curState = this.options.getState();
+          const curSelection = getScopedModelSelection(curState);
+          const nextIds = newChecked
+            ? [...curSelection.enabledIds, fullId]
+            : curSelection.enabledIds.filter((id) => id !== fullId);
+          const normalizedIds = normalizeScopedModelSelection(nextIds, curState.modelOptions);
+          // Update local state so the next signature matches (skips re-render)
+          this.updateLocalEnabledModels(normalizedIds);
+          // Post to extension host to persist the change
+          this.postScopedModelsUpdate(normalizedIds);
+        });
         label.append(checkbox, document.createTextNode(model.name || model.id));
 
         const meta = document.createElement('span');
@@ -715,6 +859,16 @@ export class SettingsPaneController {
 
         row.append(label, meta, actions);
         groupElement.append(row);
+      }
+
+      // Apply saved filter now that rows exist (input event doesn't fire on init)
+      if (this.scopedModelsFilters.get(group.provider)) {
+        const query = filterInput.value.toLowerCase();
+        const rows = groupElement.querySelectorAll<HTMLElement>('.settings-surface__scoped-row');
+        for (const row of rows) {
+          const text = row.textContent?.toLowerCase() ?? '';
+          row.hidden = query.length > 0 && !text.includes(query);
+        }
       }
 
       list.append(groupElement);

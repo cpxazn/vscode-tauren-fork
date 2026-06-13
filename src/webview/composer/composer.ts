@@ -1,4 +1,3 @@
-import { requestCodeHighlight } from '../codeHighlighting';
 import { eventTargetElement, parseCssPixelValue } from '../dom';
 import { maxTextareaHeight, minTextareaHeight } from '../constants';
 import { createDiffCounter, formatDiffLineCount, normalizeDiffLineCount, updateDiffCounter } from './diffCounter';
@@ -37,6 +36,10 @@ export type ComposerControllerOptions = {
   diffSummaryElement: HTMLElement;
   diffAddedElement: HTMLElement;
   diffRemovedElement: HTMLElement;
+  diffFilesElement: HTMLElement;
+  diffFilesBodyElement: HTMLElement;
+  diffOpenElement: HTMLButtonElement;
+  diffFilesEmptyElement: HTMLElement;
   streamingBehaviorButtonElements: HTMLButtonElement[];
   slashMenuElement: HTMLElement | undefined;
   contextBadgesElement: HTMLElement | undefined;
@@ -60,6 +63,9 @@ export class ComposerController {
   private busySubmitHideTimeout: ReturnType<typeof setTimeout> | undefined;
   private composerDragDepth = 0;
   private textareaLayoutSignature = '';
+  private promptHistoryIndex: number | undefined;
+  private promptHistoryDraft = '';
+  private diffDetailsExpanded = false;
   private readonly pasteBuffer = new ComposerPasteBuffer();
   private readonly addedDiffCounter: ReturnType<typeof createDiffCounter>;
   private readonly removedDiffCounter: ReturnType<typeof createDiffCounter>;
@@ -113,6 +119,17 @@ export class ComposerController {
       button.addEventListener('click', () => this.selectStreamingBehavior(button));
     }
 
+    this.options.diffSummaryElement.addEventListener('click', (event) => {
+      event.preventDefault();
+      this.toggleDiffDetails();
+    });
+
+    this.options.diffOpenElement.addEventListener('click', (event) => {
+      event.preventDefault();
+      this.closeDiffDetails();
+      this.options.postMessage({ type: 'showCurrentChanges' });
+    });
+
     this.options.modelElement.addEventListener('click', () => this.modelPicker.toggleMenu());
     this.options.modelMenuElement?.addEventListener('keydown', (event) => this.modelPicker.handleMenuKeydown(event), true);
     this.options.modelSelectElement.addEventListener('change', () => this.modelPicker.selectModel());
@@ -125,6 +142,10 @@ export class ComposerController {
         return;
       }
 
+      if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && this.handlePromptHistoryKeydown(event)) {
+        return;
+      }
+
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault();
         this.options.form.requestSubmit();
@@ -133,6 +154,8 @@ export class ComposerController {
 
     this.options.textarea.addEventListener('input', () => {
       this.suggestionMenu.clearDismissedSlashQuery();
+      this.promptHistoryIndex = undefined;
+      this.promptHistoryDraft = '';
       this.syncComposer({ preserveBottom: true });
       this.syncSlashMenu();
     });
@@ -192,6 +215,12 @@ export class ComposerController {
         this.closeSlashMenu();
       }
     }
+
+    if (this.diffDetailsExpanded) {
+      if (!this.options.diffSummaryElement.closest('.composer__busy-submit')?.contains(target)) {
+        this.closeDiffDetails();
+      }
+    }
   }
 
   public hasSlashMenuOpen(): boolean {
@@ -222,18 +251,126 @@ export class ComposerController {
     this.modelPicker.openPicker();
   }
 
+  private handlePromptHistoryKeydown(event: KeyboardEvent): boolean {
+    if (this.options.getState().settings.values['tauren.promptHistoryReplay'] === 'off') {
+      return false;
+    }
+
+    const textarea = this.options.textarea;
+    const atReplayBoundary = event.key === 'ArrowUp'
+      ? textarea.selectionStart === 0 && textarea.selectionEnd === 0
+      : this.promptHistoryIndex !== undefined;
+
+    if (!atReplayBoundary) {
+      return false;
+    }
+
+    const history = this.getPromptHistory();
+    if (history.length === 0) {
+      return false;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (this.promptHistoryIndex === undefined) {
+      this.promptHistoryDraft = textarea.value;
+      this.promptHistoryIndex = history.length;
+    }
+
+    const delta = event.key === 'ArrowUp' ? -1 : 1;
+    this.promptHistoryIndex = Math.max(0, Math.min(history.length, this.promptHistoryIndex + delta));
+    textarea.value = this.promptHistoryIndex === history.length ? this.promptHistoryDraft : history[this.promptHistoryIndex] ?? '';
+    textarea.selectionStart = textarea.value.length;
+    textarea.selectionEnd = textarea.value.length;
+    this.syncComposer({ preserveBottom: true });
+    return true;
+  }
+
+  private getPromptHistory(): string[] {
+    const seen = new Set<string>();
+    const prompts: string[] = [];
+
+    for (const message of this.options.getState().messages) {
+      if (message.role !== 'user' || typeof message.text !== 'string') {
+        continue;
+      }
+
+      const text = message.text.trim();
+      if (!text || seen.has(text)) {
+        continue;
+      }
+
+      seen.add(text);
+      prompts.push(text);
+    }
+
+    return prompts;
+  }
+
   public syncPromptContextBadges(): void {
     if (!this.options.contextBadgesElement) {
       return;
     }
 
+    const state = this.options.getState();
+    const suggestions = Array.isArray(state.suggestedContext) ? state.suggestedContext : [];
     const attachments = this.getPromptContextAttachments();
     const images = this.getPromptImageAttachments();
-    const hasAttachments = attachments.length > 0 || images.length > 0;
+    const hasAttachments = attachments.length > 0 || images.length > 0 || suggestions.length > 0;
     this.options.form.classList.toggle('composer--has-context', hasAttachments);
     this.options.contextBadgesElement.hidden = !hasAttachments;
     this.options.contextBadgesElement.replaceChildren();
 
+    // Render suggestion pills (clickable with + icon)
+    for (const suggestion of suggestions) {
+      const isAuto = suggestion.isAutoInclude && suggestion.selectionText;
+      const badge = document.createElement('span');
+      badge.className = 'composer__context-badge'
+        + (isAuto ? ' composer__context-badge--auto' : ' composer__context-badge--suggestion');
+      badge.setAttribute('data-suggestion-id', suggestion.id);
+      badge.style.cursor = 'pointer';
+
+      let badgeLabel: string;
+      if (suggestion.selectionText) {
+        const startLine = suggestion.startLine ?? 1;
+        const endLine = suggestion.endLine ?? startLine;
+        const lineRange = startLine === endLine ? String(startLine) : `${startLine}-${endLine}`;
+        badgeLabel = `${suggestion.basename}:${lineRange}`;
+      } else {
+        badgeLabel = suggestion.basename;
+      }
+
+      badge.dataset.overflowLabel = isAuto ? badgeLabel : `+ ${badgeLabel}`;
+      badge.dataset.overflowTitle = `${suggestion.filePath} (click to pin)`;
+      badge.addEventListener('mousedown', (mdEvent) => {
+        mdEvent.stopPropagation();
+        mdEvent.preventDefault();
+        const sid = (mdEvent.currentTarget as HTMLElement).getAttribute('data-suggestion-id');
+        if (sid) {
+          this.options.postMessage({ type: 'addSuggestedContext', suggestionId: sid as string });
+        }
+        this.options.focusPromptInput();
+      });
+
+      // Auto-include pills do not show a + button
+      if (!isAuto) {
+        const pin = document.createElement('span');
+        pin.className = 'composer__context-pin';
+        pin.textContent = '+';
+        pin.setAttribute('aria-hidden', 'true');
+        badge.append(pin);
+      }
+
+      const label = document.createElement('span');
+      label.className = 'composer__context-label';
+      label.textContent = badgeLabel;
+
+      badge.append(label);
+      this.options.contextBadgesElement.append(badge);
+    }
+
+    // Render pinned context badges
     for (const attachment of attachments) {
       const badge = document.createElement('span');
       badge.className = 'composer__context-badge';
@@ -241,7 +378,7 @@ export class ComposerController {
 
       const badgeLabel = attachment.source === 'origin'
         ? attachment.label
-        : 'Context: ' + attachment.label;
+        : attachment.label;
       badge.dataset.overflowLabel = badgeLabel;
       badge.dataset.overflowTitle = attachment.title || badgeLabel;
 
@@ -256,16 +393,14 @@ export class ComposerController {
       remove.setAttribute('aria-label', 'Remove context ' + attachment.label);
       remove.textContent = '×';
 
+      // Tooltip shows the file path / line range only, not raw XML markup
       const tooltip = document.createElement('span');
       tooltip.className = 'composer__context-badge-tooltip';
-      const tooltipCode = attachment.xml || badgeLabel;
       const tooltipPre = document.createElement('pre');
       const tooltipCodeElement = document.createElement('code');
-      tooltipCodeElement.className = 'language-xml';
-      tooltipCodeElement.textContent = tooltipCode;
+      tooltipCodeElement.textContent = attachment.title || badgeLabel;
       tooltipPre.append(tooltipCodeElement);
       tooltip.append(tooltipPre);
-      requestCodeHighlight(tooltipCodeElement, tooltipCode, 'xml');
 
       badge.append(label, remove, tooltip);
       this.options.contextBadgesElement.append(badge);
@@ -352,11 +487,12 @@ export class ComposerController {
 
   public syncModelLabel(): void {
     const state = this.options.getState();
-    this.options.contextValueElement.textContent = state.contextUsageLabel;
+    const contextUsageLabel = formatContextUsageLabel(state);
+    this.options.contextValueElement.textContent = contextUsageLabel;
     this.options.contextTooltipElement.textContent = state.contextUsageTitle;
     this.options.contextElement.title = state.contextUsageTitle;
     this.options.contextElement.className = 'composer__context' + (state.contextUsageLevel ? ' composer__context--' + state.contextUsageLevel : '');
-    this.options.contextElement.hidden = state.contextUsageLabel.length === 0;
+    this.options.contextElement.hidden = contextUsageLabel.length === 0;
 
     const label = state.modelLabel || 'Select model';
     const modelTooltip = state.metadataRefreshing
@@ -677,10 +813,137 @@ export class ComposerController {
       return;
     }
 
+    const queuedBehavior = state.queuedSteerItems[0]?.behavior;
+    if (queuedBehavior && this.streamingBehavior !== queuedBehavior) {
+      this.streamingBehavior = queuedBehavior;
+    }
+
     for (const button of this.options.streamingBehaviorButtonElements) {
-      const isActive = button.getAttribute('data-streaming-behavior') === this.streamingBehavior;
+      const behavior = button.getAttribute('data-streaming-behavior');
+      const isActive = behavior === this.streamingBehavior;
+      const isLockedOut = Boolean(queuedBehavior && behavior !== queuedBehavior);
       button.classList.toggle('composer__mode-button--active', isActive);
+      button.disabled = isLockedOut;
       button.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      if (isLockedOut) {
+        button.title = 'Queued prompts are locked to the current mode until sent.';
+      } else {
+        button.removeAttribute('title');
+      }
+    }
+  }
+
+  private toggleDiffDetails(): void {
+    this.diffDetailsExpanded = !this.diffDetailsExpanded;
+    this.syncDiffDetails();
+  }
+
+  private closeDiffDetails(): void {
+    if (!this.diffDetailsExpanded) {
+      return;
+    }
+
+    this.diffDetailsExpanded = false;
+    this.syncDiffDetails();
+  }
+
+  private syncDiffDetails(): void {
+    const state = this.options.getState();
+    const changesElement = this.options.diffSummaryElement.closest('.composer__changes');
+
+    if (changesElement) {
+      changesElement.setAttribute('data-expanded', String(this.diffDetailsExpanded));
+    }
+
+    this.options.diffSummaryElement.setAttribute('aria-expanded', String(this.diffDetailsExpanded));
+    this.options.diffFilesElement.hidden = !this.diffDetailsExpanded;
+
+    if (this.diffDetailsExpanded) {
+      if (state.workspaceDiffFilesStale && !state.workspaceDiffFilesLoading) {
+        this.options.postMessage({ type: 'refreshCurrentChangesFiles' });
+      }
+
+      this.renderDiffFiles();
+    }
+  }
+
+  private renderDiffFiles(): void {
+    const state = this.options.getState();
+    const body = this.options.diffFilesBodyElement;
+    const empty = this.options.diffFilesEmptyElement;
+    const files = state.workspaceDiffFiles;
+
+    body.replaceChildren();
+
+    if (state.workspaceDiffFilesLoading) {
+      const loadingRow = document.createElement('div');
+      loadingRow.className = 'composer__diff-file composer__diff-file--loading';
+      loadingRow.textContent = 'Refreshing...';
+      body.append(loadingRow);
+      empty.hidden = true;
+      return;
+    }
+
+    if (!state.currentSessionFile) {
+      empty.textContent = 'File list available after the session is persisted.';
+      empty.hidden = false;
+      return;
+    }
+
+    if (files.length === 0) {
+      empty.hidden = false;
+      return;
+    }
+
+    empty.hidden = true;
+
+    for (const file of files) {
+      const row = document.createElement('button');
+      row.className = 'composer__diff-file';
+      row.type = 'button';
+      row.title = file.path;
+      row.setAttribute('role', 'listitem');
+
+      const pathSpan = document.createElement('span');
+      pathSpan.className = 'composer__diff-file-path';
+      pathSpan.textContent = file.path;
+
+      const metaSpan = document.createElement('span');
+      metaSpan.className = 'composer__diff-file-meta';
+
+      if (typeof file.lastTouchedAt === 'number') {
+        const timestampSpan = document.createElement('span');
+        timestampSpan.className = 'composer__diff-file-timestamp';
+        timestampSpan.textContent = formatDiffFileTouchedTime(file.lastTouchedAt);
+        timestampSpan.title = 'Last touched ' + formatAbsoluteTimestamp(file.lastTouchedAt);
+        metaSpan.append(timestampSpan);
+      }
+
+      const statsSpan = document.createElement('span');
+      statsSpan.className = 'composer__diff-file-stats';
+
+      const addedSpan = document.createElement('span');
+      addedSpan.className = 'composer__diff-added';
+      addedSpan.textContent = '+' + formatDiffLineCount(file.addedLines);
+
+      const sep = document.createElement('span');
+      sep.setAttribute('aria-hidden', 'true');
+      sep.textContent = '|';
+
+      const removedSpan = document.createElement('span');
+      removedSpan.className = 'composer__diff-removed';
+      removedSpan.textContent = '-' + formatDiffLineCount(file.removedLines);
+
+      statsSpan.append(addedSpan, sep, removedSpan);
+      metaSpan.append(statsSpan);
+      row.append(pathSpan, metaSpan);
+
+      row.addEventListener('click', () => {
+        this.closeDiffDetails();
+        this.options.postMessage({ type: 'showCurrentChangeFile', path: file.path });
+      });
+
+      body.append(row);
     }
   }
 
@@ -691,9 +954,21 @@ export class ComposerController {
 
     updateDiffCounter(this.addedDiffCounter, addedLines, state.animationsEnabled);
     updateDiffCounter(this.removedDiffCounter, removedLines, state.animationsEnabled);
-    const label = `Show session changes: +${formatDiffLineCount(addedLines)} | -${formatDiffLineCount(removedLines)}`;
-    this.options.diffSummaryElement.setAttribute('aria-label', label);
-    setTooltipText(this.options.diffSummaryElement, label);
+
+    const hasChanges = this.hasWorkspaceDiffChanges();
+    const tooltipLabel = this.diffDetailsExpanded
+      ? `Hide changed files: +${formatDiffLineCount(addedLines)} | -${formatDiffLineCount(removedLines)}`
+      : `Show changed files: +${formatDiffLineCount(addedLines)} | -${formatDiffLineCount(removedLines)}`;
+    this.options.diffSummaryElement.setAttribute('aria-label', tooltipLabel);
+    setTooltipText(this.options.diffSummaryElement, tooltipLabel);
+
+    if (!hasChanges && this.diffDetailsExpanded) {
+      this.closeDiffDetails();
+    }
+
+    if (this.diffDetailsExpanded) {
+      this.renderDiffFiles();
+    }
   }
 
   private hasWorkspaceDiffChanges(): boolean {
@@ -725,6 +1000,7 @@ export class ComposerController {
     this.busySubmitHideTimeout = setTimeout(() => {
       if (!this.options.getState().busy) {
         busySubmitElement.hidden = true;
+        this.closeDiffDetails();
       }
     }, 160);
   }
@@ -767,6 +1043,8 @@ export class ComposerController {
       state.busy ? '1' : '0',
       state.workspaceDiffStats.addedLines,
       state.workspaceDiffStats.removedLines,
+      state.workspaceDiffFilesStale ? '1' : '0',
+      state.workspaceDiffFiles.length,
       promptContextSignature,
       promptImagesSignature
     ].join('\u0001');
@@ -811,6 +1089,39 @@ function isPromptImageAttachment(value: unknown): value is PromptImageAttachment
     && typeof attachment.title === 'string'
     && typeof attachment.mimeType === 'string'
     && typeof attachment.sizeBytes === 'number';
+}
+
+function formatContextUsageLabel(state: WebviewState): string {
+  const mode = state.settings.values['tauren.contextUsageDisplay'];
+  const displayMode = mode === 'numbers' || mode === 'both' ? mode : 'percentage';
+  const percentageLabel = state.contextUsageLabel;
+  const numberLabel = typeof state.contextUsageTokens === 'number' && typeof state.contextUsageContextWindow === 'number'
+    ? `${formatCompactCount(state.contextUsageTokens)}/${formatCompactCount(state.contextUsageContextWindow)}`
+    : extractContextUsageNumberLabel(state.contextUsageTitle);
+
+  if (displayMode === 'numbers') {
+    return numberLabel || percentageLabel;
+  }
+
+  if (displayMode === 'both') {
+    return percentageLabel && numberLabel ? `${percentageLabel} ${numberLabel}` : percentageLabel || numberLabel;
+  }
+
+  return percentageLabel;
+}
+
+function formatCompactCount(value: number): string {
+  const rounded = Math.max(0, Math.round(value));
+  if (rounded < 1000) return String(rounded);
+  if (rounded < 10000) return `${(rounded / 1000).toFixed(1)}k`;
+  if (rounded < 1000000) return `${Math.round(rounded / 1000)}k`;
+  if (rounded < 10000000) return `${(rounded / 1000000).toFixed(1)}M`;
+  return `${Math.round(rounded / 1000000)}M`;
+}
+
+function extractContextUsageNumberLabel(title: string): string {
+  const match = title.match(/(^|\n)(\??\d*(?:\.\d+)?[kM]?\/\d+(?:\.\d+)?[kM]?)(?:\s+context window)?/i);
+  return match?.[2] ?? '';
 }
 
 function formatBytes(value: number): string {
@@ -911,4 +1222,40 @@ function updateContextOverflowBadge(badge: HTMLElement, hiddenBadges: readonly H
 
 function getReservedMessagesHeight(): number {
   return Math.min(72, Math.max(40, Math.floor(window.innerHeight * 0.18)));
+}
+
+function formatDiffFileTouchedTime(timestamp: number): string {
+  const diffMs = Date.now() - timestamp;
+  const absMs = Math.abs(diffMs);
+  const minute = 60 * 1000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+
+  if (absMs < minute) {
+    return 'just now';
+  }
+
+  if (absMs < hour) {
+    return Math.max(1, Math.round(absMs / minute)) + 'm ago';
+  }
+
+  if (absMs < day) {
+    return Math.round(absMs / hour) + 'h ago';
+  }
+
+  if (absMs < 7 * day) {
+    return Math.round(absMs / day) + 'd ago';
+  }
+
+  return new Date(timestamp).toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric'
+  });
+}
+
+function formatAbsoluteTimestamp(timestamp: number): string {
+  return new Date(timestamp).toLocaleString(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short'
+  });
 }

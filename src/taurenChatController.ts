@@ -1,4 +1,5 @@
-import { ChatSession, type ChatImage, type ChatSnapshotState } from './chat/chatSession';
+import * as vscode from 'vscode';
+import { ChatSession, type ChatImage, type ChatPromptContextAttachment, type ChatSnapshotState } from './chat/chatSession';
 import { createWebviewStateMessage } from './sidebar/chatWebview';
 import type {
   WebviewAuthProvider,
@@ -20,7 +21,9 @@ import type {
 } from './pi/types';
 import { formatPromptForPi as formatPromptForPiMessage } from './prompt/formatting';
 import { PromptContextStore } from './prompt/contextStore';
-import type { PiPromptContextAttachment, PiPromptContextInput } from './prompt/types';
+import type { PiPromptContextAttachment, PiPromptContextInput, PiPromptFormattingContextAttachment } from './prompt/types';
+import { EditorContextWatcher, type EditorWatchState } from './prompt/editorContextWatcher';
+import type { WebviewSuggestedContext } from './webviewProtocol/types';
 import { ReadyScriptState } from './readyScript';
 import {
   SessionMetadataRefreshController,
@@ -45,7 +48,7 @@ import { isRecord } from './shared/typeGuards';
 export type { TaurenChatControllerOptions } from './controller/types';
 export type { TaurenChatSessionMetaSnapshot } from './metadata/sessionMetadata';
 
-export type { PiPromptContextAttachment, PiPromptContextInput } from './prompt/types';
+export type { PiPromptContextAttachment, PiPromptContextInput, PiPromptFormattingContextAttachment } from './prompt/types';
 
 export type PiPromptImageAttachment = PiImageContent & {
   id: string;
@@ -54,9 +57,21 @@ export type PiPromptImageAttachment = PiImageContent & {
   sizeBytes: number;
 };
 
+type QueuedSteerItem = {
+  text: string;
+  behavior: PiPromptStreamingBehavior;
+  chatContext?: ChatPromptContextAttachment[];
+  piContext?: PiPromptContextAttachment[];
+  images?: PiPromptImageAttachment[];
+};
+
 export class TaurenChatController {
   private readonly promptContext = new PromptContextStore();
   private promptImages: PiPromptImageAttachment[] = [];
+  private suggestedContext: WebviewSuggestedContext[] = [];
+  private queuedSteerItems: QueuedSteerItem[] = [];
+  private suppressQueueUpdate = false;
+  private editorWatcher: EditorContextWatcher | undefined;
   private readonly sessionMetadata: SessionMetadataState;
   private readonly sessionMetadataRefresh: SessionMetadataRefreshController;
   private readonly slashCommandController: LocalSlashCommandController;
@@ -107,6 +122,7 @@ export class TaurenChatController {
       renameOpenSession: options.renameOpenSession,
       showNotification: options.showNotification,
       showSessionChanges: options.showSessionChanges,
+      showSessionFileChanges: options.showSessionFileChanges,
       showToast: options.showToast,
       getCwd: () => this.getPiStartupCwd(),
       applySessionFile: (sessionFile) => this.sessionDiffController.applySessionFile(sessionFile),
@@ -151,7 +167,8 @@ export class TaurenChatController {
       refreshMetadataAfterAgentEnd: () => this.refreshSessionMetaAfterAgentEnd(),
       isAbortRequested: () => this.abortRequested,
       appendAbortNoticeIfNeeded: () => this.appendAbortNoticeIfNeeded(),
-      resetAbortState: () => this.resetAbortState()
+      resetAbortState: () => this.resetAbortState(),
+      onQueueUpdate: (steering, followUp) => this.handleQueueUpdate(steering, followUp)
     });
     this.sessionHistory = new SessionHistoryController({
       initialSessionFile: options.initialSessionFile,
@@ -224,12 +241,15 @@ export class TaurenChatController {
       },
       options.stateScheduler
     );
+
+    this.initEditorWatcher();
   }
 
   public dispose(): void {
     this.piEventHandler.dispose();
     this.statePublisher.dispose();
     this.disposeClient();
+    this.editorWatcher?.dispose();
   }
 
   public async setCurrentSessionName(name: string): Promise<void> {
@@ -309,6 +329,12 @@ export class TaurenChatController {
       case 'showCurrentChanges':
         await this.sessionView.showCurrentSessionChanges();
         return;
+      case 'showCurrentChangeFile':
+        await this.sessionView.showCurrentSessionChangeFile(message.path);
+        return;
+      case 'refreshCurrentChangesFiles':
+        await this.sessionDiffController.refreshFileSummaries();
+        return;
       case 'selectSession':
         await this.sessionView.switchSession(message.sessionPath);
         return;
@@ -354,6 +380,15 @@ export class TaurenChatController {
         return;
       case 'removePromptContext':
         this.removePromptContext(message.id);
+        return;
+      case 'addSuggestedContext':
+        this.handleAddSuggestedContext(message.suggestionId);
+        return;
+      case 'cancelQueuedSteer':
+        await this.cancelQueuedSteer();
+        return;
+      case 'editQueuedSteer':
+        await this.editQueuedSteer(message.index, message.text);
         return;
       case 'abort':
         await this.abortActivePrompt();
@@ -418,15 +453,20 @@ export class TaurenChatController {
       return;
     }
 
-    const submittedPrompt = this.session.beginSubmit(message.text, toChatImages(promptImages));
+    const promptContext = this.consumePromptContext();
+    const autoSelection = this.getAutoSelectionIfNotPinned(promptContext);
+    const effectiveContext = autoSelection
+      ? [...promptContext, autoSelection] as PiPromptContextAttachment[]
+      : promptContext;
+    const submittedPrompt = this.session.beginSubmit(message.text, toChatImages(promptImages), toChatPromptContext(effectiveContext));
 
     if (!submittedPrompt) {
+      this.restorePromptContext(promptContext);
       this.restorePromptImages(promptImages);
       return;
     }
 
-    const promptContext = this.consumePromptContext();
-    const promptText = this.formatPromptForPi(submittedText, promptContext);
+    const promptText = this.formatPromptForPi(submittedText, effectiveContext);
 
     this.resetAbortState();
     void this.refreshSessionDiffStats();
@@ -535,6 +575,7 @@ export class TaurenChatController {
     }
 
     this.piEventHandler.reset();
+    this.clearQueuedSteerState();
     this.resetAbortState();
     this.session.startNewSession();
     this.sessionView.startNewSession(options.lane ?? 'chat');
@@ -599,7 +640,16 @@ export class TaurenChatController {
   }
 
   public removePromptContext(id: string): void {
-    if (this.promptContext.remove(id)) {
+    const removed = this.promptContext.remove(id);
+    if (removed) {
+      // Reconstruct a suggestion from the removed item so the pill remains visible
+      const suggestion = this.attachmentToSuggestion(removed);
+      if (suggestion) {
+        this.suggestedContext = this.suggestedContext.filter(
+          (s) => s.id !== suggestion.id
+        );
+        this.suggestedContext.push(suggestion);
+      }
       this.postState();
     }
   }
@@ -632,6 +682,7 @@ export class TaurenChatController {
     const chatState = this.options.useMessagePatches
       ? this.session.webviewSnapshot({ hideThinking })
       : this.session.snapshot({ hideThinking });
+    this.limitChatStateMessages(chatState, settingValues);
     const chatSync = this.options.useMessagePatches
       ? this.createChatMessageSyncPlan(chatState as ChatSnapshotState)
       : undefined;
@@ -650,6 +701,9 @@ export class TaurenChatController {
       customUiTheme: this.options.getCustomUiTheme?.() ?? 'default',
       promptContext: this.promptContext.getWebviewAttachments(),
       promptImages: this.getWebviewPromptImages(),
+      suggestedContext: this.suggestedContext,
+      queuedSteerText: this.queuedSteerItems[0]?.text,
+      queuedSteerItems: this.queuedSteerItems.map((item) => ({ text: item.text, behavior: item.behavior })),
       composer: this.pendingComposerText
         ? {
           text: this.pendingComposerText.text,
@@ -660,6 +714,14 @@ export class TaurenChatController {
       contextUsage: metadataState.contextUsage,
       metadataRefreshing: metadataState.metadataRefreshing,
       workspaceDiffStats: this.sessionDiffController.getStats(),
+      workspaceDiffFiles: this.sessionDiffController.getFileSummaries().map(({ path, addedLines, removedLines, lastTouchedAt }) => ({
+        path,
+        addedLines,
+        removedLines,
+        ...(typeof lastTouchedAt === 'number' ? { lastTouchedAt } : {})
+      })),
+      workspaceDiffFilesLoading: this.sessionDiffController.getFileSummariesState().loading,
+      workspaceDiffFilesStale: this.sessionDiffController.getFileSummariesState().stale,
       navigation: this.navigation.getWebviewState(),
       sessionView: this.sessionView.getWebviewState(this.sessionHistory.isLoading),
       settingsView: this.settingsView.getWebviewState(),
@@ -678,6 +740,19 @@ export class TaurenChatController {
       ...piSettings,
       ...(this.options.getTaurenSettingValues?.() ?? {})
     };
+  }
+
+  private limitChatStateMessages(chatState: { messages: unknown[] }, settingValues: Partial<Record<SettingId, SettingValue>>): void {
+    const rawValue = settingValues['tauren.transcriptMaxRows'];
+    const maxRows = typeof rawValue === 'string' ? Number(rawValue) : NaN;
+
+    if (!Number.isFinite(maxRows) || maxRows < 1) {
+      return;
+    }
+
+    if (chatState.messages.length > maxRows) {
+      chatState.messages = chatState.messages.slice(-maxRows);
+    }
   }
 
   private showSettings(section?: Parameters<SettingsViewController['setActiveSection']>[0]): void {
@@ -1046,6 +1121,160 @@ export class TaurenChatController {
     this.lastPostedChatSync = undefined;
   }
 
+  private initEditorWatcher(): void {
+    try {
+      this.editorWatcher = new EditorContextWatcher((state) => {
+        this.handleEditorWatchState(state);
+      });
+    } catch {
+      // Editor watcher is non-critical — if it fails, context pills simply won't auto-update.
+    }
+  }
+
+  private handleEditorWatchState(state: EditorWatchState): void {
+    if (!state.activeFilePath) {
+      this.suggestedContext = [];
+      this.postState();
+      return;
+    }
+
+    const basename = state.activeFileBasename ?? '';
+    const id = `suggestion-${state.activeFilePath}`;
+
+    if (state.selectionText) {
+      // Selection: show suggestion pill with line range. Not auto-pinned.
+      const startLine = state.selectionStartLine ?? 1;
+      const endLine = state.selectionEndLine ?? startLine;
+      const isAlreadyPinned = this.promptContext.hasMatchingSelection(
+        state.activeFilePath, startLine, endLine
+      );
+      this.suggestedContext = [{
+        id,
+        filePath: state.activeFilePath,
+        basename,
+        languageId: state.activeFileLanguageId,
+        selectionText: state.selectionText,
+        startLine,
+        endLine,
+        isAutoInclude: !isAlreadyPinned,
+      }];
+    } else {
+      // File open, no selection: show suggestion pill
+      this.suggestedContext = [{
+        id,
+        filePath: state.activeFilePath,
+        basename,
+        languageId: state.activeFileLanguageId,
+      }];
+    }
+
+    this.postState();
+  }
+
+  private handleAddSuggestedContext(suggestionId: string): void {
+    const suggestion = this.suggestedContext.find((s) => s.id === suggestionId);
+    if (!suggestion) {
+      return;
+    }
+
+    if (suggestion.selectionText) {
+      // Selection pin: add as selection context
+      this.addPromptContext({
+        kind: 'selection',
+        path: suggestion.filePath,
+        label: `${suggestion.basename}:${suggestion.startLine}${suggestion.endLine && suggestion.endLine !== suggestion.startLine ? `-${suggestion.endLine}` : ''}`,
+        title: `${suggestion.filePath}:${suggestion.startLine}${suggestion.endLine && suggestion.endLine !== suggestion.startLine ? `-${suggestion.endLine}` : ''}`,
+        languageId: suggestion.languageId,
+        startLine: suggestion.startLine,
+        endLine: suggestion.endLine,
+        text: suggestion.selectionText
+      });
+    } else {
+      // File reference pin
+      this.addPromptContext({
+        kind: 'file',
+        path: suggestion.filePath,
+        label: suggestion.basename,
+        title: suggestion.filePath
+      });
+    }
+
+    // Remove the suggestion after pinning
+    this.suggestedContext = [];
+    this.postState();
+  }
+
+  /**
+   * Converts a removed prompt context attachment back into a suggestion entry
+   * so the pill remains visible after unpinning.
+   */
+  private attachmentToSuggestion(
+    attachment: PiPromptContextAttachment
+  ): WebviewSuggestedContext {
+    const filePath = attachment.path;
+    const normalizedPath = filePath.replace(/\\/g, '/');
+    const lastSlash = normalizedPath.lastIndexOf('/');
+    const basename = lastSlash === -1 ? normalizedPath : normalizedPath.slice(lastSlash + 1);
+    const id = `suggestion-${filePath}`;
+
+    // Reconstructed suggestions never carry isAutoInclude — that state is
+    // determined solely by the editor watcher reflecting the current selection.
+    // Show as a file suggestion regardless of original kind.
+    return { id, filePath, basename, languageId: attachment.languageId };
+  }
+
+  /**
+   * If the user has an active text selection in the editor that is not already
+   * pinned as context, returns a temporary context attachment so it is included
+   * in the current prompt without requiring manual pinning.
+   */
+  private getAutoSelectionIfNotPinned(
+    existingContext: PiPromptFormattingContextAttachment[],
+  ): PiPromptFormattingContextAttachment | undefined {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || editor.selection.isEmpty) {
+      return undefined;
+    }
+
+    const document = editor.document;
+    const filePath = vscode.workspace.asRelativePath(document.uri, false);
+    const selection = editor.selection;
+    const text = document.getText(selection);
+
+    if (!text.trim()) {
+      return undefined;
+    }
+
+    let endLine = selection.end.line;
+    if (selection.end.character === 0 && selection.end.line > selection.start.line) {
+      endLine -= 1;
+    }
+    endLine = Math.max(selection.start.line, endLine);
+    const startLine = selection.start.line + 1;
+    endLine = endLine + 1;
+
+    // Skip if this exact selection is already pinned
+    const alreadyPinned = existingContext.some((ctx) =>
+      ctx.path === filePath
+      && ctx.kind === 'selection'
+      && ctx.startLine === startLine
+      && ctx.endLine === endLine
+    );
+
+    if (alreadyPinned) {
+      return undefined;
+    }
+
+    return {
+      kind: 'selection',
+      path: filePath,
+      languageId: document.languageId,
+      startLine,
+      endLine,
+      text,
+    };
+  }
+
   private consumePromptContext(): PiPromptContextAttachment[] {
     return this.promptContext.consume();
   }
@@ -1112,6 +1341,7 @@ export class TaurenChatController {
   public restartForWorkspaceChange(cwd: string, sessionFile: string | undefined): void {
     this.disposeClient();
     this.piEventHandler.reset();
+    this.clearQueuedSteerState();
     this.resetAbortState();
     this.session.startNewSession();
     this.sessionView.startNewSession('chat');
@@ -1165,7 +1395,8 @@ export class TaurenChatController {
 
   private async queuePromptWhileBusy(
     text: string,
-    streamingBehavior: PiPromptStreamingBehavior
+    streamingBehavior: PiPromptStreamingBehavior,
+    retained?: { context?: PiPromptContextAttachment[]; images?: PiPromptImageAttachment[] }
   ): Promise<void> {
     const trimmedText = text.trim();
 
@@ -1173,12 +1404,32 @@ export class TaurenChatController {
       return;
     }
 
-    const sessionGeneration = this.session.generation;
-    const promptContext = this.consumePromptContext();
-    const promptImages = this.consumePromptImages();
-    const promptText = this.formatPromptForPi(trimmedText, promptContext);
+    const lockedBehavior = this.queuedSteerItems[0]?.behavior;
+    if (lockedBehavior && lockedBehavior !== streamingBehavior) {
+      this.session.addActivity({
+        kind: 'queue',
+        title: 'Queued mode is locked',
+        status: 'info',
+        summary: `Current queued prompts are ${lockedBehavior === 'followUp' ? 'follow-ups' : 'steers'}. Wait for the queue to drain before switching modes.`
+      });
+      this.postState();
+      return;
+    }
 
-    if (promptContext.length > 0 || promptImages.length > 0) {
+    const sessionGeneration = this.session.generation;
+    const retainedContext = retained?.context;
+    const retainedImages = retained?.images;
+    const promptContext = retainedContext ? [] : this.consumePromptContext();
+    const promptImages = retainedImages ?? this.consumePromptImages();
+    const autoSelection = retainedContext ? undefined : this.getAutoSelectionIfNotPinned(promptContext);
+    const effectiveContext = retainedContext
+      ? retainedContext
+      : autoSelection
+        ? [...promptContext, autoSelection] as PiPromptContextAttachment[]
+        : promptContext;
+    const promptText = this.formatPromptForPi(trimmedText, effectiveContext);
+
+    if (!retainedContext && (promptContext.length > 0 || promptImages.length > 0)) {
       this.postState();
     }
 
@@ -1191,11 +1442,12 @@ export class TaurenChatController {
         return;
       }
 
-      this.session.addActivity({
-        kind: 'queue',
-        title: streamingBehavior === 'followUp' ? 'Follow-up queued' : 'Steering queued',
-        status: 'info',
-        summary: trimmedText
+      this.queuedSteerItems.push({
+        text: trimmedText,
+        behavior: streamingBehavior,
+        chatContext: toChatPromptContext(effectiveContext),
+        piContext: effectiveContext.map((attachment) => ({ ...attachment })),
+        images: promptImages
       });
       this.postState();
     } catch (error) {
@@ -1205,8 +1457,10 @@ export class TaurenChatController {
         return;
       }
 
-      this.restorePromptContext(promptContext);
-      this.restorePromptImages(promptImages);
+      if (!retainedContext) {
+        this.restorePromptContext(promptContext);
+        this.restorePromptImages(promptImages);
+      }
       this.session.addActivity({
         kind: 'queue',
         title: streamingBehavior === 'followUp' ? 'Failed to queue follow-up' : 'Failed to queue steering',
@@ -1215,6 +1469,87 @@ export class TaurenChatController {
       });
       this.postState();
     }
+  }
+
+  private async queueStoredPromptWhileBusy(item: QueuedSteerItem): Promise<void> {
+    if (!this.session.isBusy) {
+      return;
+    }
+
+    const promptText = this.formatPromptForPi(item.text, item.piContext ?? []);
+    await this.getClient().prompt(promptText, item.behavior, toPiImages(item.images ?? []));
+  }
+
+  private async cancelQueuedSteer(): Promise<void> {
+    if (this.queuedSteerItems.length === 0) {
+      return;
+    }
+
+    this.clearQueuedSteerState();
+
+    try {
+      await this.getClient().clearQueue();
+    } catch {
+      // clearQueue not supported by all backends
+    }
+
+    this.postState();
+  }
+
+  private async editQueuedSteer(index: number, text: string): Promise<void> {
+    const trimmedText = text.trim();
+
+    if (!Number.isInteger(index) || !trimmedText || index < 0 || index >= this.queuedSteerItems.length) {
+      return;
+    }
+
+    const items = this.queuedSteerItems.map((item, itemIndex) => ({
+      ...item,
+      text: itemIndex === index ? trimmedText : item.text
+    }));
+    this.clearQueuedSteerState();
+    this.suppressQueueUpdate = true;
+
+    try {
+      await this.getClient().clearQueue();
+      for (const item of items) {
+        await this.queueStoredPromptWhileBusy(item);
+      }
+      this.queuedSteerItems = items;
+    } catch (error) {
+      this.session.addActivity({
+        kind: 'queue',
+        title: 'Failed to edit queued prompts',
+        status: 'error',
+        summary: getErrorMessage(error)
+      });
+    } finally {
+      this.suppressQueueUpdate = false;
+      this.postState();
+    }
+  }
+
+  private handleQueueUpdate(steering: readonly string[], followUp: readonly string[]): void {
+    if (this.suppressQueueUpdate || this.queuedSteerItems.length === 0) {
+      return;
+    }
+
+    const behavior = this.queuedSteerItems[0]?.behavior;
+    const backendLength = behavior === 'followUp' ? followUp.length : steering.length;
+    const acceptedCount = Math.max(0, this.queuedSteerItems.length - backendLength);
+
+    if (acceptedCount === 0) {
+      return;
+    }
+
+    const accepted = this.queuedSteerItems.splice(0, acceptedCount);
+    for (const item of accepted) {
+      this.session.addUserMessage(item.text, toChatImages(item.images ?? []), item.chatContext);
+    }
+  }
+
+  private clearQueuedSteerState(): void {
+    this.queuedSteerItems = [];
   }
 
   private addBusySlashCommandNotice(commandName: string): void {
@@ -1491,6 +1826,20 @@ function toChatImages(images: PiPromptImageAttachment[]): ChatImage[] | undefine
     data: image.data,
     mimeType: image.mimeType,
     alt: image.label
+  }));
+}
+
+function toChatPromptContext(context: readonly PiPromptContextAttachment[]): ChatPromptContextAttachment[] | undefined {
+  if (context.length === 0) {
+    return undefined;
+  }
+
+  return context.map((attachment) => ({
+    id: attachment.id,
+    kind: attachment.kind,
+    label: attachment.label,
+    title: attachment.title,
+    ...(attachment.source ? { source: attachment.source } : {})
   }));
 }
 

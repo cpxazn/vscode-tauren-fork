@@ -38,6 +38,12 @@ suite('Tauren extension', () => {
     assert.ok(commands.includes('tauren.showSessionTree'));
     assert.ok(commands.includes('tauren.toggleSessionList'));
     assert.ok(commands.includes('tauren.openSessionDiff'));
+    assert.ok(commands.includes('tauren.keepAgentChanges'));
+    assert.ok(commands.includes('tauren.discardAgentChanges'));
+    assert.ok(commands.includes('tauren.keepCurrentFileAgentChanges'));
+    assert.ok(commands.includes('tauren.discardCurrentFileAgentChanges'));
+    assert.ok(commands.includes('tauren.keepAgentChangeHunk'));
+    assert.ok(commands.includes('tauren.discardAgentChangeHunk'));
     assert.ok(commands.includes('tauren.renameSession'));
     assert.ok(commands.includes('tauren.compactSession'));
     assert.ok(commands.includes('tauren.exportSession'));

@@ -1365,6 +1365,10 @@ class FakePiClient implements PiClient {
     this.prompts.push(message);
   }
 
+  public async clearQueue(): Promise<{ steering: string[]; followUp: string[] }> {
+    return { steering: [], followUp: [] };
+  }
+
   public async abort(): Promise<void> {
     this.abortCalls += 1;
     this.onAbort?.();

@@ -11,7 +11,8 @@ import {
   parseSessionDiffStatsFromFile,
   parseSessionFileDiffsFromFile,
   SessionDiffTracker,
-  shouldSkipTrackedSessionPath
+  shouldSkipTrackedSessionPath,
+  summarizeSessionFileDiffs
 } from '../../diff/sessionDiffTracker';
 
 const execFileAsync = promisify(execFile);
@@ -125,21 +126,40 @@ suite('SessionDiffTracker', () => {
     const editedFile = path.join(cwd, 'src', 'example.ts');
     await fs.mkdir(path.dirname(editedFile), { recursive: true });
 
-    await fs.writeFile(editedFile, 'const value = 2;\n');
+    const firstTouchedAt = Date.UTC(2026, 0, 1, 12, 0, 0);
+    const lastTouchedAt = Date.UTC(2026, 0, 1, 12, 5, 0);
+
+    await fs.writeFile(editedFile, 'const value = 3;\n');
     await fs.writeFile(sessionFile, [
       JSON.stringify({ type: 'session', cwd }),
       JSON.stringify({
         type: 'tool_execution_end',
+        timestamp: firstTouchedAt,
         toolName: 'edit',
         args: { path: 'src/example.ts', edits: [{ oldText: 'const value = 1;\n', newText: 'const value = 2;\n' }] }
+      }),
+      JSON.stringify({
+        type: 'tool_execution_end',
+        timestamp: lastTouchedAt,
+        toolName: 'edit',
+        args: { path: 'src/example.ts', edits: [{ oldText: 'const value = 2;\n', newText: 'const value = 3;\n' }] }
       })
     ].join('\n'));
 
-    assert.deepStrictEqual(await parseSessionFileDiffsFromFile(sessionFile), [{
+    const diffs = await parseSessionFileDiffsFromFile(sessionFile);
+    assert.deepStrictEqual(diffs, [{
       path: 'src/example.ts',
       absolutePath: editedFile,
       originalContent: 'const value = 1;\n',
-      modifiedContent: 'const value = 2;\n'
+      modifiedContent: 'const value = 3;\n',
+      lastTouchedAt
+    }]);
+    assert.deepStrictEqual(summarizeSessionFileDiffs(diffs ?? []), [{
+      path: 'src/example.ts',
+      absolutePath: editedFile,
+      addedLines: 1,
+      removedLines: 1,
+      lastTouchedAt
     }]);
   });
 

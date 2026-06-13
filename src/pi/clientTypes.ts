@@ -27,6 +27,7 @@ import type {
 } from './types';
 
 export type PiClient = {
+  clearQueue(): Promise<{ steering: string[]; followUp: string[] }>;
   onEvent(listener: (event: PiEvent) => void): () => void;
   onError(listener: (message: string) => void): () => void;
   prompt(message: string, streamingBehavior?: PiPromptStreamingBehavior, images?: PiImageContent[]): Promise<void>;

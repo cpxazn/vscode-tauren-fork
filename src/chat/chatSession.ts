@@ -25,6 +25,14 @@ export type ChatImage = {
   alt?: string;
 };
 
+export type ChatPromptContextAttachment = {
+  id: string;
+  kind: 'file' | 'selection';
+  label: string;
+  title: string;
+  source?: 'origin';
+};
+
 export type ChatActivity = {
   id: string;
   kind: ChatActivityKind;
@@ -46,6 +54,7 @@ export type ChatMessage = {
   error?: boolean;
   variant?: 'thinking' | 'branchSummary' | 'compactionSummary';
   images?: ChatImage[];
+  promptContext?: ChatPromptContextAttachment[];
   activities?: ChatActivity[];
 };
 
@@ -121,18 +130,14 @@ export class ChatSession {
       : this.transcript;
   }
 
-  public beginSubmit(text: string, images?: ChatImage[]): SubmittedPrompt | undefined {
+  public beginSubmit(text: string, images?: ChatImage[], promptContext?: ChatPromptContextAttachment[]): SubmittedPrompt | undefined {
     const trimmedText = text.trim();
 
     if (!trimmedText || this.busy) {
       return undefined;
     }
 
-    this.pushMessage({
-      role: 'user',
-      text: trimmedText,
-      ...(images && images.length > 0 ? { images: images.map((image) => ({ ...image })) } : {})
-    });
+    this.addUserMessage(trimmedText, images, promptContext);
     this.activeAssistantIndex = this.pushMessage({ role: 'assistant', text: '' });
     this.busy = true;
 
@@ -140,6 +145,22 @@ export class ChatSession {
       text: trimmedText,
       sessionGeneration: this.sessionGeneration
     };
+  }
+
+  public addUserMessage(text: string, images?: ChatImage[], promptContext?: ChatPromptContextAttachment[]): void {
+    const trimmedText = text.trim();
+
+    if (!trimmedText && (!images || images.length === 0)) {
+      return;
+    }
+
+    this.activeAssistantIndex = undefined;
+    this.pushMessage({
+      role: 'user',
+      text: trimmedText,
+      ...(images && images.length > 0 ? { images: cloneImages(images) } : {}),
+      ...(promptContext && promptContext.length > 0 ? { promptContext: clonePromptContext(promptContext) } : {})
+    });
   }
 
   public startNewSession(): void {
@@ -581,6 +602,10 @@ function cloneMessage(message: ChatMessage): ChatMessage {
     clone.images = cloneImages(message.images);
   }
 
+  if (message.promptContext) {
+    clone.promptContext = clonePromptContext(message.promptContext);
+  }
+
   if (message.activities) {
     clone.activities = message.activities.map((activity) => ({
       ...activity,
@@ -601,4 +626,8 @@ function cloneSnapshotMessage(message: ChatMessage, meta: ChatMessageMeta): Chat
 
 function cloneImages(images: ChatImage[] | undefined): ChatImage[] | undefined {
   return images?.map((image) => ({ ...image }));
+}
+
+function clonePromptContext(context: ChatPromptContextAttachment[] | undefined): ChatPromptContextAttachment[] | undefined {
+  return context?.map((attachment) => ({ ...attachment }));
 }

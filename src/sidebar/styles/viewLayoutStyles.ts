@@ -75,19 +75,52 @@ export const viewLayoutStyles = /* css */ `    .tauren-chat-surface,
     .messages {
       grid-row: 2;
       grid-column: 1;
+      align-self: stretch;
+      justify-self: stretch;
       width: 100%;
-      height: 100%;
       max-width: 100vw;
       min-width: 0;
       min-height: 0;
-      padding: 8px var(--tauren-chat-inline-padding) calc(14px + 4lh);
+      padding: 8px var(--tauren-chat-inline-padding) 10px;
       overflow-x: hidden;
       overflow-y: auto;
+      contain: paint;
       pointer-events: auto;
     }
 
-    .tauren-view--has-extension-widgets-above .messages {
-      padding-bottom: calc(14px + 1lh);
+    .messages-scroll-latest {
+      grid-row: 2;
+      grid-column: 1;
+      align-self: end;
+      justify-self: end;
+      z-index: var(--tauren-z-raised);
+      width: 32px;
+      height: 32px;
+      margin-right: calc(var(--tauren-chat-inline-padding) + 4px);
+      margin-bottom: 12px;
+      color: var(--vscode-button-foreground);
+      background: var(--vscode-button-background);
+      border: 1px solid var(--vscode-button-border, transparent);
+      border-radius: 999px;
+      box-shadow: 0 6px 18px color-mix(in srgb, #000 32%, transparent);
+      cursor: pointer;
+      font: inherit;
+      font-size: 18px;
+      line-height: 1;
+      pointer-events: auto;
+    }
+
+    .messages-scroll-latest[hidden] {
+      display: none;
+    }
+
+    .messages-scroll-latest:hover {
+      background: var(--vscode-button-hoverBackground);
+    }
+
+    .messages-scroll-latest:focus-visible {
+      outline: 1px solid var(--vscode-focusBorder);
+      outline-offset: 2px;
     }
 
     .sessions,

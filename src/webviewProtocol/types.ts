@@ -2,6 +2,7 @@ import type { ChatSnapshotMessage, ChatSnapshotState, ChatState } from '../chat/
 import type { SettingId, SettingValue, TaurenSettingsSection } from '../settings/settingsRegistry';
 
 export type WebviewStreamingBehavior = 'steer' | 'followUp';
+export type WebviewQueuedSteerItem = { text: string; behavior: WebviewStreamingBehavior };
 export type WebviewComposerTextMode = 'replace' | 'append';
 export type WebviewCustomUiTheme = 'default' | 'modern' | 'crt' | 'amber' | 'matrix';
 export type WebviewScrollDirection = 'up' | 'down';
@@ -18,6 +19,30 @@ export type WebviewPromptContextAttachment = {
   title: string;
   source?: 'origin';
   xml?: string;
+};
+
+/**
+ * A suggested context item shown as a clickable (+ filename) pill above
+ * the composer. These represent the user's current editor state (active file
+ * and/or selection) that can be pinned to become a proper context attachment.
+ */
+export type WebviewSuggestedContext = {
+  /** Unique suggestion ID (regenerated on each change). */
+  id: string;
+  /** File path (workspace-relative). */
+  filePath: string;
+  /** File basename for display. */
+  basename: string;
+  /** Language ID. */
+  languageId?: string;
+  /** Selected text, present only when the user has an active selection. */
+  selectionText?: string;
+  /** 1-based start line. */
+  startLine?: number;
+  /** 1-based end line. */
+  endLine?: number;
+  /** True if this selection will be auto-included on submit (not pinned yet). */
+  isAutoInclude?: boolean;
 };
 
 export type WebviewPromptImageAttachment = {
@@ -145,6 +170,7 @@ export type WebviewMessage =
   | { type: 'refreshSessions' }
   | { type: 'searchSessions'; requestId: number; query: string; namedOnly: boolean }
   | { type: 'showCurrentChanges' }
+  | { type: 'showCurrentChangeFile'; path: string }
   | { type: 'dismissWelcome' }
   | { type: 'selectSession'; sessionPath: string }
   | { type: 'deleteSession'; sessionPath: string }
@@ -155,11 +181,15 @@ export type WebviewMessage =
   | { type: 'setSessionName'; name: string }
   | { type: 'refreshMetadata' }
   | { type: 'refreshSlashCommands' }
+  | { type: 'refreshCurrentChangesFiles' }
   | { type: 'requestFileSuggestions'; id: string; prefix: string }
   | { type: 'selectPromptImages' }
   | { type: 'dropPromptImages'; files: WebviewDroppedPromptImage[]; uris: string[]; rejections?: string[] }
   | { type: 'removePromptImage'; id: string }
   | { type: 'removePromptContext'; id: string }
+  | { type: 'addSuggestedContext'; suggestionId: string }
+  | { type: 'cancelQueuedSteer' }
+  | { type: 'editQueuedSteer'; index: number; text: string }
   | { type: 'abort' }
   | { type: 'copyText'; text: string; successMessage?: string }
   | { type: 'openExternal'; url: string }
@@ -289,6 +319,13 @@ export type WebviewExtensionFooterEntry = {
   line: string;
 };
 
+export type WebviewWorkspaceDiffFile = {
+  path: string;
+  addedLines: number;
+  removedLines: number;
+  lastTouchedAt?: number;
+};
+
 export type WebviewStartupResourceSection = {
   name: string;
   items: string[];
@@ -310,8 +347,13 @@ export type WebviewStateMessageBase = Omit<ChatState, 'messages'> & {
   contextUsageLabel: string;
   contextUsageTitle: string;
   contextUsageLevel: string;
+  contextUsageTokens?: number;
+  contextUsageContextWindow?: number;
   metadataRefreshing: boolean;
   workspaceDiffStats: WebviewWorkspaceDiffStats;
+  workspaceDiffFiles: WebviewWorkspaceDiffFile[];
+  workspaceDiffFilesLoading: boolean;
+  workspaceDiffFilesStale: boolean;
   slashCommands: WebviewSlashCommand[];
   slashCommandsRefreshing: boolean;
   outputColors: boolean;
@@ -326,6 +368,9 @@ export type WebviewStateMessageBase = Omit<ChatState, 'messages'> & {
   welcomeDismissed?: boolean;
   promptContext?: WebviewPromptContextAttachment[];
   promptImages?: WebviewPromptImageAttachment[];
+  suggestedContext?: WebviewSuggestedContext[];
+  queuedSteerText?: string;
+  queuedSteerItems?: WebviewQueuedSteerItem[];
   composerText?: string;
   composerTextRevision?: number;
   composerTextMode?: WebviewComposerTextMode;
@@ -380,9 +425,14 @@ export type CreateWebviewStateMessageOptions = {
     label?: string;
     title?: string;
     level?: string;
+    tokens?: number;
+    contextWindow?: number;
   };
   metadataRefreshing?: boolean;
   workspaceDiffStats?: WebviewWorkspaceDiffStats;
+  workspaceDiffFiles?: WebviewWorkspaceDiffFile[];
+  workspaceDiffFilesLoading?: boolean;
+  workspaceDiffFilesStale?: boolean;
   slashCommands?: WebviewSlashCommand[];
   slashCommandsRefreshing?: boolean;
   outputColors?: boolean;
@@ -397,6 +447,9 @@ export type CreateWebviewStateMessageOptions = {
   welcomeDismissed?: boolean;
   promptContext?: WebviewPromptContextAttachment[];
   promptImages?: WebviewPromptImageAttachment[];
+  suggestedContext?: WebviewSuggestedContext[];
+  queuedSteerText?: string;
+  queuedSteerItems?: WebviewQueuedSteerItem[];
   composer?: {
     text?: string;
     revision?: number;

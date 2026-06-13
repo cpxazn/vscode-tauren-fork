@@ -8,15 +8,19 @@ export type TaurenSettingId =
   | 'tauren.showWelcome'
   | 'tauren.useTaurenShareViewer'
   | 'tauren.customUiTheme'
+  | 'tauren.contextUsageDisplay'
+  | 'tauren.promptHistoryReplay'
   | 'tauren.extensions.aboveWidgetsEnabled'
   | 'tauren.extensions.belowWidgetsEnabled'
   | 'tauren.extensions.statusBarEnabled'
   | 'tauren.extensions.backgroundColorsEnabled'
   | 'tauren.extensions.monospaceFontEnabled'
+  | 'tauren.transcriptMaxRows'
   | 'tauren.blockHttpsImages'
   | 'tauren.confirmSessionDeletion'
   | 'tauren.restrictFileReferencesToWorkspace'
   | 'tauren.rejectEditWriteOutsideWorkspace'
+  | 'tauren.liveAgentChanges'
   | 'tauren.debugPerformance'
   | 'tauren.readyScript'
   | 'tauren.readyScriptEnabled';
@@ -95,6 +99,17 @@ const customUiThemeOptions = [
   { value: 'crt', label: 'CRT' },
   { value: 'amber', label: 'Amber' },
   { value: 'matrix', label: 'Matrix' }
+] as const satisfies readonly SettingOption[];
+
+const contextUsageDisplayOptions = [
+  { value: 'percentage', label: 'Percentage' },
+  { value: 'numbers', label: 'Numbers' },
+  { value: 'both', label: 'Both' }
+] as const satisfies readonly SettingOption[];
+
+const promptHistoryReplayOptions = [
+  { value: 'currentSessionSubmitted', label: 'Current session submitted prompts' },
+  { value: 'off', label: 'Off' }
 ] as const satisfies readonly SettingOption[];
 
 export const settingsSections = [
@@ -216,6 +231,38 @@ export const settingDefinitions = [
     liveBehavior: 'immediate'
   },
   {
+    id: 'tauren.transcriptMaxRows',
+    owner: 'tauren',
+    section: 'appearance',
+    label: 'Max transcript rows',
+    description: 'Limit the number of messages shown in the transcript to improve performance with long conversations.',
+    control: 'text',
+    defaultValue: '',
+    helper: 'Leave empty to show all messages.'
+  },
+  {
+    id: 'tauren.contextUsageDisplay',
+    owner: 'tauren',
+    section: 'appearance',
+    label: 'Context usage display',
+    description: 'Choose how context window usage is shown beside the model name.',
+    control: 'select',
+    options: contextUsageDisplayOptions,
+    defaultValue: 'percentage',
+    liveBehavior: 'immediate'
+  },
+  {
+    id: 'tauren.promptHistoryReplay',
+    owner: 'tauren',
+    section: 'appearance',
+    label: 'Prompt history replay',
+    description: 'Choose which prompts Up/Down arrow can replay in the composer.',
+    control: 'select',
+    options: promptHistoryReplayOptions,
+    defaultValue: 'currentSessionSubmitted',
+    liveBehavior: 'immediate'
+  },
+  {
     id: 'tauren.customUiTheme',
     owner: 'tauren',
     section: 'appearance',
@@ -234,7 +281,7 @@ export const settingDefinitions = [
     description: 'Show Pi extension widgets above the composer.',
     control: 'toggle',
     defaultValue: true,
-    helper: 'Sidebar-only setting; turning this off clears current above widgets.',
+    helper: 'Sidebar-only setting; turning this off hides current above widgets.',
     liveBehavior: 'immediate'
   },
   {
@@ -245,7 +292,7 @@ export const settingDefinitions = [
     description: 'Show Pi extension widgets below the composer.',
     control: 'toggle',
     defaultValue: true,
-    helper: 'Sidebar-only setting; turning this off clears current below widgets.',
+    helper: 'Sidebar-only setting; turning this off hides current below widgets.',
     liveBehavior: 'immediate'
   },
   {
@@ -256,7 +303,7 @@ export const settingDefinitions = [
     description: 'Show one-line Pi extension status updates below the composer.',
     control: 'toggle',
     defaultValue: true,
-    helper: 'Sidebar-only setting; turning this off clears current statuses.',
+    helper: 'Sidebar-only setting; turning this off hides current statuses.',
     liveBehavior: 'immediate'
   },
   {
@@ -420,6 +467,17 @@ export const settingDefinitions = [
     helper: 'This guardrail does not restrict bash commands.',
     liveBehavior: 'immediate',
     danger: true
+  },
+  {
+    id: 'tauren.liveAgentChanges',
+    owner: 'tauren',
+    section: 'workspaceSafety',
+    label: 'Live agent changes',
+    description: 'Preview Tauren agent edit/write changes in open editors until you keep or discard them.',
+    control: 'toggle',
+    defaultValue: false,
+    helper: 'Experimental. Takes effect for new Pi engine runs after Reload Pi or a new session.',
+    liveBehavior: 'reload'
   },
   {
     id: 'tauren.debugPerformance',

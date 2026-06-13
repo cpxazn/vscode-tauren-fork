@@ -23,7 +23,7 @@ suite('Settings registry', () => {
     );
     assert.deepStrictEqual(
       getSettingsForSection('workspaceSafety').map((setting) => setting.id),
-      ['tauren.blockHttpsImages', 'tauren.confirmSessionDeletion', 'tauren.restrictFileReferencesToWorkspace', 'tauren.rejectEditWriteOutsideWorkspace']
+      ['tauren.blockHttpsImages', 'tauren.confirmSessionDeletion', 'tauren.restrictFileReferencesToWorkspace', 'tauren.rejectEditWriteOutsideWorkspace', 'tauren.liveAgentChanges']
     );
   });
 
@@ -54,6 +54,7 @@ suite('Settings registry', () => {
     assert.strictEqual(normalizeSettingValue('tauren.outputColors', 'true'), undefined);
     assert.strictEqual(normalizeSettingValue('tauren.showWelcome', false), false);
     assert.strictEqual(normalizeSettingValue('tauren.useTaurenShareViewer', false), false);
+    assert.strictEqual(normalizeSettingValue('tauren.liveAgentChanges', true), true);
     assert.strictEqual(normalizeSettingValue('tauren.extensions.aboveWidgetsEnabled', false), false);
     assert.strictEqual(normalizeSettingValue('tauren.extensions.belowWidgetsEnabled', false), false);
     assert.strictEqual(normalizeSettingValue('tauren.extensions.monospaceFontEnabled', false), false);

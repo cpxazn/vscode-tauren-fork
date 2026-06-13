@@ -8,6 +8,7 @@ import type {
   WebviewFileSuggestion,
   WebviewKwardQuestionRequest,
   WebviewLane,
+  WebviewQueuedSteerItem,
   WebviewModelOption,
   WebviewPromptContextAttachment,
   WebviewPromptImageAttachment,
@@ -18,6 +19,7 @@ import type {
   WebviewSettingsSection,
   WebviewSettingsState,
   WebviewSlashCommand,
+  WebviewSuggestedContext,
   WebviewTreeItem,
   WebviewWorkspaceDiffStats
 } from '../webviewProtocol/types';
@@ -40,6 +42,8 @@ export type SlashCommand = WebviewSlashCommand;
 export type FileSuggestion = WebviewFileSuggestion;
 export type PromptContextAttachment = WebviewPromptContextAttachment;
 export type PromptImageAttachment = WebviewPromptImageAttachment;
+export type SuggestedContext = WebviewSuggestedContext;
+export type QueuedSteerItem = WebviewQueuedSteerItem;
 export type SessionItem = WebviewSessionItem;
 export type SessionSearchState = WebviewSessionSearchState;
 export type TreeItem = WebviewTreeItem;
@@ -71,10 +75,19 @@ export type ChatMessage = {
   error?: boolean;
   variant?: string;
   images?: ChatImage[];
+  promptContext?: PromptContextAttachment[];
   activities?: Activity[];
 };
 
 export type WorkspaceDiffStats = WebviewWorkspaceDiffStats;
+
+export type WorkspaceDiffFile = {
+  path: string;
+  addedLines: number;
+  removedLines: number;
+  lastTouchedAt?: number;
+};
+
 export type ExtensionStatusEntry = WebviewExtensionStatusEntry;
 export type ExtensionFooterEntry = WebviewExtensionFooterEntry;
 export type ExtensionWidgetEntry = WebviewExtensionWidgetEntry;
@@ -92,8 +105,13 @@ export type WebviewState = {
   contextUsageLabel: string;
   contextUsageTitle: string;
   contextUsageLevel: string;
+  contextUsageTokens?: number;
+  contextUsageContextWindow?: number;
   metadataRefreshing: boolean;
   workspaceDiffStats: WorkspaceDiffStats;
+  workspaceDiffFiles: WorkspaceDiffFile[];
+  workspaceDiffFilesLoading: boolean;
+  workspaceDiffFilesStale: boolean;
   slashCommands: SlashCommand[];
   slashCommandsRefreshing: boolean;
   outputColors: boolean;
@@ -108,6 +126,9 @@ export type WebviewState = {
   welcomeDismissed: boolean;
   promptContext: PromptContextAttachment[];
   promptImages: PromptImageAttachment[];
+  suggestedContext: SuggestedContext[];
+  queuedSteerText: string;
+  queuedSteerItems: QueuedSteerItem[];
   composerText: string;
   composerTextRevision: number;
   composerTextMode: 'replace' | 'append';

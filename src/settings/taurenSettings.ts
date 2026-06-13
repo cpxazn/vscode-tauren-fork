@@ -87,6 +87,10 @@ export function getRejectEditWriteOutsideWorkspaceSetting(): boolean {
   return vscode.workspace.getConfiguration('tauren').get<boolean>('rejectEditWriteOutsideWorkspace', false);
 }
 
+export function getLiveAgentChangesSetting(): boolean {
+  return vscode.workspace.getConfiguration('tauren').get<boolean>('liveAgentChanges', false);
+}
+
 export function getDebugPerformanceSetting(): boolean {
   return vscode.workspace.getConfiguration('tauren').get<boolean>('debugPerformance', false);
 }
@@ -119,6 +123,20 @@ function getExtensionMonospaceFontEnabledSetting(): boolean {
   return vscode.workspace.getConfiguration('tauren').get<boolean>('extensions.monospaceFontEnabled', true);
 }
 
+function getTranscriptMaxRowsSetting(): string {
+  return vscode.workspace.getConfiguration('tauren').get<string>('transcriptMaxRows', '');
+}
+
+function getContextUsageDisplaySetting(): string {
+  const value = vscode.workspace.getConfiguration('tauren').get<string>('contextUsageDisplay', 'percentage');
+  return value === 'numbers' || value === 'both' ? value : 'percentage';
+}
+
+function getPromptHistoryReplaySetting(): string {
+  const value = vscode.workspace.getConfiguration('tauren').get<string>('promptHistoryReplay', 'currentSessionSubmitted');
+  return value === 'off' ? 'off' : 'currentSessionSubmitted';
+}
+
 export function getTaurenSettingValues(globalState?: vscode.Memento): Partial<Record<TaurenSettingId, SettingValue>> {
   return {
     'tauren.backend': getBackendSetting(),
@@ -137,7 +155,11 @@ export function getTaurenSettingValues(globalState?: vscode.Memento): Partial<Re
     'tauren.confirmSessionDeletion': getConfirmSessionDeletionSetting(),
     'tauren.restrictFileReferencesToWorkspace': getRestrictFileReferencesToWorkspaceSetting(),
     'tauren.rejectEditWriteOutsideWorkspace': getRejectEditWriteOutsideWorkspaceSetting(),
+    'tauren.liveAgentChanges': getLiveAgentChangesSetting(),
     'tauren.debugPerformance': getDebugPerformanceSetting(),
+    'tauren.transcriptMaxRows': getTranscriptMaxRowsSetting(),
+    'tauren.contextUsageDisplay': getContextUsageDisplaySetting(),
+    'tauren.promptHistoryReplay': getPromptHistoryReplaySetting(),
     'tauren.readyScript': getReadyScriptSetting() ?? '',
     'tauren.readyScriptEnabled': getReadyScriptEnabledSetting()
   };

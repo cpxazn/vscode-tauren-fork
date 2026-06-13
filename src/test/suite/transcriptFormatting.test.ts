@@ -12,6 +12,46 @@ suite('Transcript formatting', () => {
     }]);
   });
 
+  test('preserves compaction summaries in chronological restored position', () => {
+    assert.deepStrictEqual(formatAgentMessages([
+      { role: 'user', content: 'Before compaction' },
+      { role: 'compactionSummary', summary: 'Important prior context.', tokensBefore: 123333 },
+      { role: 'user', content: 'After compaction' }
+    ]), [{
+      role: 'user',
+      text: 'Before compaction'
+    }, {
+      role: 'system',
+      text: 'Compacted 123,333 tokens.\n\nImportant prior context.',
+      variant: 'compactionSummary'
+    }, {
+      role: 'user',
+      text: 'After compaction'
+    }]);
+  });
+
+  test('orders timestamped compaction summaries by original chronology when restored context puts them first', () => {
+    assert.deepStrictEqual(formatAgentMessages([
+      { role: 'compactionSummary', summary: 'Important prior context.', tokensBefore: 123333, timestamp: 3000 },
+      { role: 'user', content: 'Before compaction', timestamp: 1000 },
+      { role: 'assistant', content: 'Done before compaction', timestamp: 2000 },
+      { role: 'user', content: 'After compaction', timestamp: 4000 }
+    ]), [{
+      role: 'user',
+      text: 'Before compaction'
+    }, {
+      role: 'assistant',
+      text: 'Done before compaction'
+    }, {
+      role: 'system',
+      text: 'Compacted 123,333 tokens.\n\nImportant prior context.',
+      variant: 'compactionSummary'
+    }, {
+      role: 'user',
+      text: 'After compaction'
+    }]);
+  });
+
   test('preserves branch summary messages as boxed transcript variant', () => {
     assert.deepStrictEqual(formatAgentMessages([
       { role: 'branchSummary', summary: 'Summary of that exploration:\n\n## Goal\nFix PR #1.' }

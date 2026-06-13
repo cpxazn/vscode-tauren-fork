@@ -394,7 +394,7 @@ export const composerStyles = /* css */ `    .tauren-view--has-extension-status 
     .composer__context-label {
       min-width: 0;
       overflow: hidden;
-      padding: 2px 2px 2px 7px;
+      padding: 2px 4px 2px 3px;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
@@ -420,6 +420,45 @@ export const composerStyles = /* css */ `    .tauren-view--has-extension-status 
 
     .composer__context-remove:hover,
     .composer__context-remove:focus-visible {
+      background: color-mix(in srgb, currentColor 18%, transparent);
+      outline: none;
+      opacity: 1;
+    }
+
+    .composer__context-badge--suggestion {
+      background: color-mix(in srgb, #6e7681 20%, var(--vscode-input-background) 80%);
+      border-color: color-mix(in srgb, #6e7681 40%, transparent);
+      border-style: dashed;
+    }
+
+    .composer__context-badge--auto {
+      background: color-mix(in srgb, #d29922 28%, var(--vscode-input-background) 72%);
+      border-color: color-mix(in srgb, #d29922 62%, transparent);
+      border-style: dashed;
+    }
+
+    .composer__context-pin {
+      display: grid;
+      place-items: center;
+      flex: 0 0 auto;
+      width: 17px;
+      height: 17px;
+      margin: 0 0 0 2px;
+      padding: 0;
+      color: var(--vscode-foreground);
+      background: transparent;
+      border: 0;
+      border-radius: 999px;
+      font: inherit;
+      font-size: 13px;
+      line-height: 1;
+      cursor: pointer;
+      opacity: 0.78;
+      font-weight: 600;
+    }
+
+    .composer__context-pin:hover,
+    .composer__context-pin:focus-visible {
       background: color-mix(in srgb, currentColor 18%, transparent);
       outline: none;
       opacity: 1;
@@ -522,8 +561,7 @@ export const composerStyles = /* css */ `    .tauren-view--has-extension-status 
       bottom: calc(100% + 6px);
       z-index: var(--tauren-z-tooltip);
       display: flex;
-      align-items: center;
-      justify-content: space-between;
+      flex-direction: column;
       gap: 8px;
       min-width: 0;
       padding: 6px 8px;
@@ -548,6 +586,14 @@ export const composerStyles = /* css */ `    .tauren-view--has-extension-status 
 
     .composer__busy-submit[hidden] {
       display: none;
+    }
+
+    .composer__busy-submit-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
     }
 
     .composer__diff-summary {
@@ -577,6 +623,162 @@ export const composerStyles = /* css */ `    .tauren-view--has-extension-status 
     .composer__diff-summary:focus-visible {
       outline: 1px solid var(--vscode-focusBorder);
       outline-offset: 2px;
+    }
+
+    .composer__changes {
+      display: flex;
+      align-items: center;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .composer__diff-chevron {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 12px;
+      height: 12px;
+      font-size: 10px;
+      transition: transform 140ms ease;
+      flex-shrink: 0;
+    }
+
+    .composer__changes[data-expanded="true"] .composer__diff-chevron {
+      transform: rotate(90deg);
+    }
+
+    .composer__diff-files {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      padding-top: 8px;
+      border-top: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
+    }
+
+    .composer__diff-files[hidden] {
+      display: none;
+    }
+
+    .composer__diff-files-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+      padding: 0 0 6px;
+      font-size: 11px;
+      line-height: 1.25;
+      flex-shrink: 0;
+    }
+
+    .composer__diff-files-title {
+      font-weight: 600;
+      color: var(--vscode-foreground);
+    }
+
+    .composer__diff-open {
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--vscode-textLink-foreground);
+      font: inherit;
+      font-size: 11px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .composer__diff-open:hover {
+      text-decoration: underline;
+      text-underline-offset: 1px;
+    }
+
+    .composer__diff-open:focus-visible {
+      outline: 1px solid var(--vscode-focusBorder);
+      outline-offset: 2px;
+    }
+
+    .composer__diff-files-body {
+      max-height: min(220px, 36vh);
+      overflow-y: auto;
+      border-radius: 6px;
+    }
+
+    .composer__diff-files-empty {
+      padding: 8px 12px;
+      font-size: 11px;
+      color: var(--vscode-descriptionForeground);
+      line-height: 1.35;
+      text-align: center;
+    }
+
+    .composer__diff-file {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: start;
+      gap: 8px 12px;
+      width: 100%;
+      padding: 6px 8px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      font-size: 11px;
+      line-height: 1.3;
+      text-align: left;
+      cursor: pointer;
+      overflow: hidden;
+    }
+
+    .composer__diff-file:hover {
+      background: var(--vscode-list-hoverBackground);
+    }
+
+    .composer__diff-file:focus-visible {
+      outline: 1px solid var(--vscode-focusBorder);
+      outline-offset: -1px;
+    }
+
+    .composer__diff-file--loading {
+      display: flex;
+      padding: 8px 12px;
+      color: var(--vscode-descriptionForeground);
+      font-style: italic;
+      justify-content: center;
+      cursor: default;
+    }
+
+    .composer__diff-file--loading:hover {
+      background: transparent;
+    }
+
+    .composer__diff-file-path {
+      min-width: 0;
+      overflow-wrap: anywhere;
+      white-space: normal;
+    }
+
+    .composer__diff-file-meta {
+      display: inline-flex;
+      align-items: baseline;
+      justify-content: flex-end;
+      gap: 10px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+
+    .composer__diff-file-timestamp {
+      color: var(--vscode-descriptionForeground);
+      white-space: nowrap;
+    }
+
+    .composer__diff-file-stats {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 4px;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }
 
     .composer__diff-added,
@@ -1210,5 +1412,100 @@ export const composerStyles = /* css */ `    .tauren-view--has-extension-status 
     .kward-question__actions .C3PO-arm {
       background: var(--vscode-button-background);
       color: var(--vscode-button-foreground);
+    }
+
+    .queued-steer {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: var(--tauren-composer-padding, 6px 8px);
+      margin: 0 12px 4px;
+      background: var(--vscode-editorWidget-background);
+      border: 1px solid var(--vscode-widget-border, var(--vscode-editorWidget-border));
+      border-radius: 4px;
+      font-size: 12px;
+      color: var(--vscode-descriptionForeground);
+      overflow-wrap: anywhere;
+    }
+
+    .queued-steer[hidden] {
+      display: none;
+    }
+
+    .queued-steer__position {
+      flex: 0 0 auto;
+      min-width: 2.4em;
+      color: var(--vscode-foreground);
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      text-align: center;
+    }
+
+    .queued-steer__text {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: pre;
+    }
+
+    .queued-steer__text[hidden],
+    .queued-steer__input[hidden],
+    .queued-steer__edit[hidden] {
+      display: none;
+    }
+
+    .queued-steer__input {
+      flex: 1 1 auto;
+      min-width: 0;
+      padding: 2px 6px;
+      color: var(--vscode-input-foreground);
+      background: var(--vscode-input-background);
+      border: 1px solid var(--vscode-input-border, var(--vscode-focusBorder));
+      border-radius: 3px;
+      font: inherit;
+    }
+
+    .queued-steer__input:focus {
+      outline: 1px solid var(--vscode-focusBorder);
+      outline-offset: 1px;
+    }
+
+    .queued-steer__nav,
+    .queued-steer__edit,
+    .queued-steer__cancel {
+      flex: 0 0 auto;
+      background: none;
+      border: 1px solid var(--vscode-button-secondaryBorder, var(--vscode-editorWidget-border));
+      border-radius: 3px;
+      color: var(--vscode-descriptionForeground);
+      cursor: pointer;
+      font-size: 11px;
+      padding: 2px 8px;
+      white-space: nowrap;
+    }
+
+    .queued-steer__nav {
+      width: 24px;
+      padding: 2px 0;
+      font-size: 13px;
+    }
+
+    .queued-steer__nav:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+
+    .queued-steer__nav:hover:not(:disabled),
+    .queued-steer__edit:hover,
+    .queued-steer__cancel:hover {
+      background: var(--vscode-list-hoverBackground);
+    }
+
+    .queued-steer__nav:focus-visible,
+    .queued-steer__edit:focus-visible,
+    .queued-steer__cancel:focus-visible {
+      outline: 1px solid var(--vscode-focusBorder);
+      outline-offset: 1px;
     }
 `;

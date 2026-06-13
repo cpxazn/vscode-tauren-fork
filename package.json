@@ -69,6 +69,36 @@
         "category": "Tauren"
       },
       {
+        "command": "tauren.keepAgentChanges",
+        "title": "Keep Agent Changes",
+        "category": "Tauren"
+      },
+      {
+        "command": "tauren.discardAgentChanges",
+        "title": "Discard Agent Changes",
+        "category": "Tauren"
+      },
+      {
+        "command": "tauren.keepCurrentFileAgentChanges",
+        "title": "Keep Current File Agent Changes",
+        "category": "Tauren"
+      },
+      {
+        "command": "tauren.discardCurrentFileAgentChanges",
+        "title": "Discard Current File Agent Changes",
+        "category": "Tauren"
+      },
+      {
+        "command": "tauren.keepAgentChangeHunk",
+        "title": "Keep Agent Change Hunk",
+        "category": "Tauren"
+      },
+      {
+        "command": "tauren.discardAgentChangeHunk",
+        "title": "Discard Agent Change Hunk",
+        "category": "Tauren"
+      },
+      {
         "command": "tauren.renameSession",
         "title": "Rename Session",
         "category": "Tauren"
@@ -383,6 +413,39 @@
           "default": true,
           "description": "Ask for confirmation before moving Tauren sessions to Trash."
         },
+        "tauren.transcriptMaxRows": {
+          "type": "string",
+          "default": "",
+          "description": "Limit the number of messages shown in the transcript to improve performance with long conversations. Leave empty for all messages."
+        },
+        "tauren.contextUsageDisplay": {
+          "type": "string",
+          "default": "percentage",
+          "enum": [
+            "percentage",
+            "numbers",
+            "both"
+          ],
+          "enumDescriptions": [
+            "Show context usage as a percentage, e.g. 34%.",
+            "Show context usage as token counts, e.g. 45k/132k.",
+            "Show both percentage and token counts."
+          ],
+          "description": "Choose how context window usage is shown beside the model name."
+        },
+        "tauren.promptHistoryReplay": {
+          "type": "string",
+          "default": "currentSessionSubmitted",
+          "enum": [
+            "currentSessionSubmitted",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Use Up/Down arrow to replay submitted prompts from the current session.",
+            "Disable prompt history replay."
+          ],
+          "description": "Choose which prompts Up/Down arrow can replay in the composer."
+        },
         "tauren.debugPerformance": {
           "type": "boolean",
           "default": false,
@@ -456,6 +519,11 @@
           "type": "boolean",
           "default": false,
           "description": "Reject Pi engine edit/write tool mutations outside the active workspace folder. This does not restrict bash commands."
+        },
+        "tauren.liveAgentChanges": {
+          "type": "boolean",
+          "default": false,
+          "description": "Experimental: preview Tauren agent edit/write changes in open editors until you keep or discard them. Takes effect after Reload Pi or a new session."
         }
       }
     }

@@ -10,6 +10,7 @@ import type {
   SessionDiffStats,
   SessionDiffTrackedFile,
   SessionFileDiff,
+  SessionFileDiffSummary,
   SessionFileDiffsResult,
   ToolExecutionInput
 } from './types';
@@ -134,6 +135,22 @@ export async function parseSessionBestEffortFileDiffsFromFile(
   }
 
   return computeParsedBestEffortSessionFileDiffs(parsed, snapshot);
+}
+
+export function summarizeSessionFileDiffs(diffs: SessionFileDiff[]): SessionFileDiffSummary[] {
+  return diffs
+    .map((diff) => {
+      const stats = getLineDiffStats(diff.originalContent, diff.modifiedContent);
+      return {
+        path: diff.path,
+        absolutePath: diff.absolutePath,
+        addedLines: normalizeDiffLineCount(stats.addedLines),
+        removedLines: normalizeDiffLineCount(stats.removedLines),
+        ...(typeof diff.lastTouchedAt === 'number' ? { lastTouchedAt: diff.lastTouchedAt } : {})
+      };
+    })
+    .filter((entry) => entry.addedLines > 0 || entry.removedLines > 0)
+    .sort((left, right) => left.path.localeCompare(right.path));
 }
 
 export async function createTrackedSessionFile(cwd: string | undefined, absolutePath: string): Promise<SessionDiffTrackedFile | undefined> {
@@ -349,8 +366,10 @@ function collectToolMutations(value: unknown, executionMutations: FileMutation[]
     return;
   }
 
+  const touchedAt = getRecordTimestamp(value);
+
   if (value.type === 'tool_execution_end') {
-    const mutation = getFileMutation(getRecordString(value, 'toolName'), value.args);
+    const mutation = getFileMutation(getRecordString(value, 'toolName'), value.args, touchedAt);
 
     if (mutation) {
       executionMutations.push(mutation);
@@ -371,7 +390,7 @@ function collectToolMutations(value: unknown, executionMutations: FileMutation[]
       continue;
     }
 
-    const mutation = getFileMutation(getRecordString(toolCall, 'name'), toolCall.arguments ?? toolCall.args);
+    const mutation = getFileMutation(getRecordString(toolCall, 'name'), toolCall.arguments ?? toolCall.args, touchedAt);
 
     if (mutation) {
       toolCallMutations.push(mutation);
@@ -379,7 +398,7 @@ function collectToolMutations(value: unknown, executionMutations: FileMutation[]
   }
 }
 
-function getFileMutation(toolName: string | undefined, args: unknown): FileMutation | undefined {
+function getFileMutation(toolName: string | undefined, args: unknown, touchedAt?: number): FileMutation | undefined {
   if (!isRecord(args)) {
     return undefined;
   }
@@ -392,12 +411,16 @@ function getFileMutation(toolName: string | undefined, args: unknown): FileMutat
 
   if (toolName === 'edit') {
     const edits = getEditMutations(args.edits);
-    return edits.length > 0 ? { toolName, path: filePath, edits } : undefined;
+    return edits.length > 0
+      ? { toolName, path: filePath, edits, ...(typeof touchedAt === 'number' ? { touchedAt } : {}) }
+      : undefined;
   }
 
   if (toolName === 'write') {
     const content = getRecordString(args, 'content') ?? getRecordString(args, 'text');
-    return content === undefined ? undefined : { toolName, path: filePath, content };
+    return content === undefined
+      ? undefined
+      : { toolName, path: filePath, content, ...(typeof touchedAt === 'number' ? { touchedAt } : {}) };
   }
 
   return undefined;
@@ -461,11 +484,13 @@ async function computeSessionFileDiffsBestEffort(
     }
 
     if (baselineContent !== currentContent) {
+      const lastTouchedAt = getLatestMutationTimestamp(fileMutations);
       fileDiffs.push({
         path: filePath,
         absolutePath,
         originalContent: baselineContent,
-        modifiedContent: currentContent
+        modifiedContent: currentContent,
+        ...(typeof lastTouchedAt === 'number' ? { lastTouchedAt } : {})
       });
     }
   }
@@ -553,11 +578,15 @@ function groupMutationsByPath(mutations: FileMutation[]): Map<string, FileMutati
 }
 
 function computeSyntheticSessionFileDiffs(cwd: string | undefined, mutations: FileMutation[]): SessionFileDiff[] {
-  const fileDiffs = new Map<string, { originalParts: string[]; modifiedParts: string[]; editCount: number }>();
+  const fileDiffs = new Map<string, { originalParts: string[]; modifiedParts: string[]; editCount: number; lastTouchedAt?: number }>();
 
   for (const mutation of mutations) {
-    const diff = fileDiffs.get(mutation.path) ?? { originalParts: [], modifiedParts: [], editCount: 0 };
+    const diff = fileDiffs.get(mutation.path) ?? { originalParts: [], modifiedParts: [], editCount: 0, lastTouchedAt: undefined };
     diff.editCount += 1;
+
+    if (typeof mutation.touchedAt === 'number') {
+      diff.lastTouchedAt = Math.max(diff.lastTouchedAt ?? 0, mutation.touchedAt);
+    }
 
     if (mutation.toolName === 'write') {
       appendSyntheticSnippet(diff.originalParts, '');
@@ -592,7 +621,8 @@ function computeSyntheticSessionFileDiffs(cwd: string | undefined, mutations: Fi
       path: filePath,
       absolutePath,
       originalContent,
-      modifiedContent
+      modifiedContent,
+      ...(typeof diff.lastTouchedAt === 'number' ? { lastTouchedAt: diff.lastTouchedAt } : {})
     });
   }
 
@@ -723,6 +753,44 @@ function getToolCallRecord(value: unknown): Record<string, unknown> | undefined 
   }
 
   return undefined;
+}
+
+function getRecordTimestamp(value: Record<string, unknown>): number | undefined {
+  const topLevel = getTimestampValue(value.timestamp);
+
+  if (topLevel !== undefined) {
+    return topLevel;
+  }
+
+  const message = isRecord(value.message) ? value.message : undefined;
+  return message ? getTimestampValue(message.timestamp) : undefined;
+}
+
+function getTimestampValue(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+
+  if (typeof value === 'string' && value) {
+    const timestamp = Date.parse(value);
+    return Number.isFinite(timestamp) ? timestamp : undefined;
+  }
+
+  return undefined;
+}
+
+function getLatestMutationTimestamp(mutations: readonly FileMutation[]): number | undefined {
+  let latest: number | undefined;
+
+  for (const mutation of mutations) {
+    if (typeof mutation.touchedAt !== 'number') {
+      continue;
+    }
+
+    latest = Math.max(latest ?? 0, mutation.touchedAt);
+  }
+
+  return latest;
 }
 
 function getEditDiffStats(args: Record<string, unknown>): SessionDiffStats {

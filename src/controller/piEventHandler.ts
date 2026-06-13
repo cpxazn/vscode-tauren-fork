@@ -33,6 +33,8 @@ export type PiEventHandlerOptions = {
   isAbortRequested: () => boolean;
   appendAbortNoticeIfNeeded: () => void;
   resetAbortState: () => void;
+  /** Called when the SDK queue changes. steering/followUp arrays contain queued message texts. */
+  onQueueUpdate?: (steering: readonly string[], followUp: readonly string[]) => void;
 };
 
 export class PiEventHandler {
@@ -131,10 +133,14 @@ export class PiEventHandler {
         this.options.addToolExecution(this.enrichLiveToolExecutionEvent(event));
         this.options.postState();
         break;
-      case 'queue_update':
+      case 'queue_update': {
         this.applyPiActivity(event);
+        const steering = (event as { steering?: readonly string[] }).steering ?? [];
+        const followUp = (event as { followUp?: readonly string[] }).followUp ?? [];
+        this.options.onQueueUpdate?.(steering, followUp);
         this.options.postState();
         break;
+      }
       case 'compaction_start':
         this.clearReadyScriptTimer();
         this.compactionActive = true;

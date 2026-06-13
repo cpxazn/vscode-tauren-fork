@@ -89,6 +89,10 @@ const {
   diffSummaryElement,
   diffAddedElement,
   diffRemovedElement,
+  diffFilesElement,
+  diffFilesBodyElement,
+  diffOpenElement,
+  diffFilesEmptyElement,
   streamingBehaviorButtonElements,
   attachButton,
   newSessionButton,
@@ -118,6 +122,65 @@ busyStatusElement.append(busyStatusSpinnerElement, busyStatusTextElement);
 messagesContentElement.replaceChildren(...Array.from(messagesElement.childNodes));
 messagesElement.append(messagesContentElement, busyStatusElement);
 
+const scrollToLatestButtonElement = document.createElement('button');
+scrollToLatestButtonElement.className = 'messages-scroll-latest';
+scrollToLatestButtonElement.type = 'button';
+scrollToLatestButtonElement.hidden = true;
+scrollToLatestButtonElement.setAttribute('aria-label', 'Jump to latest message');
+scrollToLatestButtonElement.textContent = '↓';
+scrollToLatestButtonElement.addEventListener('click', () => messagesController.scrollMessagesToBottom());
+messagesElement.after(scrollToLatestButtonElement);
+
+const queuedSteerElement = document.createElement('div');
+queuedSteerElement.className = 'queued-steer';
+queuedSteerElement.hidden = true;
+const queuedSteerPrevButton = document.createElement('button');
+queuedSteerPrevButton.className = 'queued-steer__nav queued-steer__nav--prev';
+queuedSteerPrevButton.textContent = '‹';
+queuedSteerPrevButton.setAttribute('type', 'button');
+queuedSteerPrevButton.setAttribute('aria-label', 'Previous queued prompt');
+queuedSteerPrevButton.addEventListener('click', () => shiftQueuedSteerIndex(-1));
+const queuedSteerPositionElement = document.createElement('span');
+queuedSteerPositionElement.className = 'queued-steer__position';
+const queuedSteerNextButton = document.createElement('button');
+queuedSteerNextButton.className = 'queued-steer__nav queued-steer__nav--next';
+queuedSteerNextButton.textContent = '›';
+queuedSteerNextButton.setAttribute('type', 'button');
+queuedSteerNextButton.setAttribute('aria-label', 'Next queued prompt');
+queuedSteerNextButton.addEventListener('click', () => shiftQueuedSteerIndex(1));
+const queuedSteerTextElement = document.createElement('span');
+queuedSteerTextElement.className = 'queued-steer__text';
+const queuedSteerInputElement = document.createElement('input');
+queuedSteerInputElement.className = 'queued-steer__input';
+queuedSteerInputElement.type = 'text';
+queuedSteerInputElement.hidden = true;
+queuedSteerInputElement.setAttribute('aria-label', 'Edit queued steer');
+const queuedSteerEditButton = document.createElement('button');
+queuedSteerEditButton.className = 'queued-steer__edit';
+queuedSteerEditButton.textContent = 'Edit';
+queuedSteerEditButton.setAttribute('type', 'button');
+queuedSteerEditButton.addEventListener('click', () => {
+  setQueuedSteerEditing(true);
+});
+const queuedSteerCancelButton = document.createElement('button');
+queuedSteerCancelButton.className = 'queued-steer__cancel';
+queuedSteerCancelButton.textContent = 'Discard all';
+queuedSteerCancelButton.setAttribute('type', 'button');
+queuedSteerCancelButton.addEventListener('click', () => {
+  vscode.postMessage({ type: 'cancelQueuedSteer' });
+});
+queuedSteerInputElement.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter') {
+    return;
+  }
+
+  event.preventDefault();
+  saveQueuedSteerEdit();
+});
+queuedSteerInputElement.addEventListener('blur', () => saveQueuedSteerEdit());
+queuedSteerElement.append(queuedSteerPrevButton, queuedSteerPositionElement, queuedSteerNextButton, queuedSteerTextElement, queuedSteerInputElement, queuedSteerEditButton, queuedSteerCancelButton);
+messagesElement.after(queuedSteerElement);
+
 const kwardQuestionElement = document.createElement('section');
 kwardQuestionElement.className = 'kward-question';
 kwardQuestionElement.hidden = true;
@@ -130,6 +193,8 @@ extensionWidgetsAboveElement.after(kwardQuestionElement);
 let state: WebviewState = { ...initialWebviewState };
 let kwardQuestionUiState: KwardQuestionUiState | undefined;
 let renderedKwardQuestionSignature = '';
+let queuedSteerEditing = false;
+let queuedSteerIndex = 0;
 let toolsExpanded = false;
 let toastHideTimeout: ReturnType<typeof setTimeout> | undefined;
 let pendingRenderFrame: number | undefined;
@@ -177,7 +242,9 @@ const messagesController = new MessageListController({
   messagesElement,
   messagesContentElement,
   busyStatusElement,
-  busyStatusTextElement
+  busyStatusTextElement,
+  busyStatusSpinnerElement,
+  scrollToLatestButtonElement
 });
 
 transcriptSearchController = new TranscriptSearchController({
@@ -200,6 +267,10 @@ const composerController = new ComposerController({
   diffSummaryElement,
   diffAddedElement,
   diffRemovedElement,
+  diffFilesElement,
+  diffFilesBodyElement,
+  diffOpenElement,
+  diffFilesEmptyElement,
   streamingBehaviorButtonElements,
   slashMenuElement,
   contextBadgesElement,
@@ -251,7 +322,6 @@ extensionEditorDialogController.attachEventListeners();
 
 helpCloseButton.addEventListener('click', () => closeHelpOverlay());
 newSessionButton.addEventListener('click', startNewSession);
-diffSummaryElement.addEventListener('click', showCurrentChanges);
 messagesElement.addEventListener('click', (event) => messagesController.handleMessageClick(event));
 messagesElement.addEventListener('scroll', () => messagesController.handleMessagesScroll());
 
@@ -445,6 +515,12 @@ window.addEventListener('keydown', (event) => {
     return;
   }
 
+  if (state.queuedSteerText && event.key === 'Escape') {
+    event.preventDefault();
+    vscode.postMessage({ type: 'cancelQueuedSteer' });
+    return;
+  }
+
   if (transcriptSearchController.handleGlobalKeydown(event)) {
     composerController.closeSlashMenu();
     composerController.closeModelMenu();
@@ -482,11 +558,6 @@ window.addEventListener('resize', () => {
   composerController.syncComposer({ preserveBottom: true });
   customUiController.handleResize();
 });
-
-function showCurrentChanges(): void {
-  vscode.postMessage({ type: 'showCurrentChanges' });
-  focusPromptInput();
-}
 
 function refreshMetadata(): void {
   vscode.postMessage({ type: 'refreshMetadata' });
@@ -692,6 +763,8 @@ function render(): void {
   transcriptSearchController.syncForRender();
 
   messagesController.syncBusyStatus();
+  syncQueuedSteer();
+  messagesController.syncScrollToLatestButton();
   composerController.syncModelLabel();
   composerController.syncPromptContextBadges();
   if (!customUiController.isActive() && !extensionEditorDialogController.isActive()) {
@@ -1237,14 +1310,19 @@ function renderExtensionWidgetContainer(
 }
 
 function syncBusySubmitPlacement(aboveWidgets: boolean): void {
-  widgetBusySlotElement.hidden = true;
-
   if (aboveWidgets) {
+    widgetBusySlotElement.hidden = true;
     return;
   }
 
-  if (busySubmitElement.parentElement !== form) {
-    busySubmitHomeMarker.parentNode?.insertBefore(busySubmitElement, busySubmitHomeMarker);
+  const shouldShowBusySubmitSlot = state.busy
+    || state.workspaceDiffStats.addedLines > 0
+    || state.workspaceDiffStats.removedLines > 0;
+
+  widgetBusySlotElement.hidden = !shouldShowBusySubmitSlot;
+
+  if (busySubmitElement.parentElement !== widgetBusySlotElement) {
+    widgetBusySlotElement.append(busySubmitElement);
   }
 }
 
@@ -1336,8 +1414,97 @@ function isExtensionMonospaceFontEnabled(): boolean {
   return state.settings.values['tauren.extensions.monospaceFontEnabled'] === true;
 }
 
+function syncQueuedSteer(): void {
+  const queuedItems = getQueuedSteerItems();
+  const currentItem = queuedItems[queuedSteerIndex];
+
+  if (currentItem) {
+    queuedSteerIndex = Math.min(queuedSteerIndex, queuedItems.length - 1);
+    queuedSteerPositionElement.textContent = `${queuedSteerIndex + 1}/${queuedItems.length}`;
+    queuedSteerTextElement.textContent = currentItem.text;
+    if (!queuedSteerEditing && queuedSteerInputElement.value !== currentItem.text) {
+      queuedSteerInputElement.value = currentItem.text;
+    }
+    queuedSteerPrevButton.disabled = queuedItems.length <= 1;
+    queuedSteerNextButton.disabled = queuedItems.length <= 1;
+    queuedSteerElement.hidden = false;
+    syncQueuedSteerEditMode();
+  } else {
+    queuedSteerEditing = false;
+    queuedSteerIndex = 0;
+    queuedSteerElement.hidden = true;
+    queuedSteerInputElement.value = '';
+    syncQueuedSteerEditMode();
+  }
+}
+
+function getQueuedSteerItems(): WebviewState['queuedSteerItems'] {
+  return state.queuedSteerItems.length > 0
+    ? state.queuedSteerItems
+    : state.queuedSteerText
+      ? [{ text: state.queuedSteerText, behavior: 'steer' }]
+      : [];
+}
+
+function shiftQueuedSteerIndex(delta: number): void {
+  const queuedItems = getQueuedSteerItems();
+  if (queuedItems.length <= 1) {
+    return;
+  }
+
+  if (queuedSteerEditing) {
+    saveQueuedSteerEdit();
+  }
+
+  queuedSteerIndex = (queuedSteerIndex + delta + queuedItems.length) % queuedItems.length;
+  syncQueuedSteer();
+}
+
+function setQueuedSteerEditing(editing: boolean): void {
+  const currentItem = getQueuedSteerItems()[queuedSteerIndex];
+  if (!currentItem) {
+    return;
+  }
+
+  queuedSteerEditing = editing;
+  if (editing) {
+    queuedSteerInputElement.value = currentItem.text;
+  }
+  syncQueuedSteerEditMode();
+
+  if (editing) {
+    requestAnimationFrame(() => {
+      queuedSteerInputElement.focus();
+      queuedSteerInputElement.select();
+    });
+  }
+}
+
+function saveQueuedSteerEdit(): void {
+  const currentItem = getQueuedSteerItems()[queuedSteerIndex];
+  if (!queuedSteerEditing || !currentItem) {
+    return;
+  }
+
+  const text = queuedSteerInputElement.value.trim();
+  queuedSteerEditing = false;
+  syncQueuedSteerEditMode();
+
+  if (text && text !== currentItem.text) {
+    vscode.postMessage({ type: 'editQueuedSteer', index: queuedSteerIndex, text });
+  } else {
+    queuedSteerInputElement.value = currentItem.text;
+  }
+}
+
+function syncQueuedSteerEditMode(): void {
+  queuedSteerTextElement.hidden = queuedSteerEditing;
+  queuedSteerInputElement.hidden = !queuedSteerEditing;
+  queuedSteerEditButton.hidden = queuedSteerEditing;
+}
+
 function syncExtensionStatus(hiddenBySurface: boolean, options: { reserveLayout?: boolean } = {}): void {
-  const statusEnabled = areExtensionStatusBarEnabled();
+  const statusEnabled = areExtensionStatusBarEnabled() && areExtensionBelowWidgetsEnabled();
   const reserveLayout = Boolean(options.reserveLayout);
   const placeholderFooter = provisionalExtensionUiSnapshot?.footerPending === true;
   const footerLine = statusEnabled ? state.extensionFooter?.line : undefined;
@@ -1350,15 +1517,19 @@ function syncExtensionStatus(hiddenBySurface: boolean, options: { reserveLayout?
         .join('  •  ')
     : '';
   const hasStatusSlot = statusEnabled && (!hiddenBySurface || reserveLayout);
+  // Keep the bottom status/widget slot visible while the bottom widget area is enabled,
+  // even when empty. Users can hide it via tauren.extensions.belowWidgetsEnabled.
+  const isStatusSlotVisible = hasStatusSlot;
+  const isStatusClassVisible = hasStatusSlot;
   const hasAccessibleText = !hiddenBySurface && text.length > 0 && !placeholderFooter;
 
   composerStatusTextElement.replaceChildren();
   renderAnsiTextInto(composerStatusTextElement, text, state.outputColors, { suppressBackgrounds: true });
   renderAnsiSpinnersInto(composerStatusTextElement, state.animationsEnabled);
-  composerStatusElement.hidden = !hasStatusSlot;
+  composerStatusElement.hidden = !isStatusSlotVisible;
   composerStatusElement.inert = hiddenBySurface;
   composerStatusElement.setAttribute('aria-hidden', hasAccessibleText ? 'false' : 'true');
-  viewElement.classList.toggle('tauren-view--has-extension-status', hasStatusSlot);
+  viewElement.classList.toggle('tauren-view--has-extension-status', isStatusClassVisible);
 
   if (hasStatusSlot && hasAccessibleText && footerLine !== undefined) {
     scheduleExtensionFooterDimensionsPost();

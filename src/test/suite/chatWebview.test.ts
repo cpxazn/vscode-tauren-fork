@@ -50,8 +50,10 @@ suite('Chat webview helpers', () => {
         },
         contextUsage: {
           label: '30%',
-          title: '60,000 / 200,000 context tokens',
-          level: 'low'
+          title: '60k/200k context window',
+          level: 'low',
+          tokens: 60000,
+          contextWindow: 200000
         }
       }),
       {
@@ -65,10 +67,15 @@ suite('Chat webview helpers', () => {
         thinkingLevel: 'high',
         modelOptions,
         contextUsageLabel: '30%',
-        contextUsageTitle: '60,000 / 200,000 context tokens',
+        contextUsageTitle: '60k/200k context window',
         contextUsageLevel: 'low',
+        contextUsageTokens: 60000,
+        contextUsageContextWindow: 200000,
         metadataRefreshing: false,
         workspaceDiffStats: { addedLines: 0, removedLines: 0 },
+        workspaceDiffFiles: [],
+        workspaceDiffFilesLoading: false,
+        workspaceDiffFilesStale: true,
         slashCommands: [],
         slashCommandsRefreshing: false,
         outputColors: true,
@@ -100,6 +107,9 @@ suite('Chat webview helpers', () => {
         contextUsageLevel: '',
         metadataRefreshing: false,
         workspaceDiffStats: { addedLines: 0, removedLines: 0 },
+        workspaceDiffFiles: [],
+        workspaceDiffFilesLoading: false,
+        workspaceDiffFilesStale: true,
         slashCommands: [],
         slashCommandsRefreshing: false,
         outputColors: true,
@@ -148,6 +158,16 @@ suite('Chat webview helpers', () => {
         ]
       }).promptContext,
       [{ id: 'context-1', kind: 'selection', label: 'foo.ts:2-4', title: 'src/foo.ts:2-4' }]
+    );
+  });
+
+  test('createWebviewStateMessage includes diff file timestamps when present', () => {
+    assert.deepStrictEqual(
+      createWebviewStateMessage({
+        state: { messages: [], busy: false },
+        workspaceDiffFiles: [{ path: 'src/app.ts', addedLines: 3, removedLines: 1, lastTouchedAt: 1767225600000 }]
+      }).workspaceDiffFiles,
+      [{ path: 'src/app.ts', addedLines: 3, removedLines: 1, lastTouchedAt: 1767225600000 }]
     );
   });
 
@@ -235,6 +255,7 @@ suite('Chat webview helpers', () => {
       { type: 'searchSessions', requestId: 1, query: 'session list', namedOnly: true }
     );
     assert.deepStrictEqual(parseWebviewMessage({ type: 'showCurrentChanges' }), { type: 'showCurrentChanges' });
+    assert.deepStrictEqual(parseWebviewMessage({ type: 'showCurrentChangeFile', path: 'src/webview/main.ts' }), { type: 'showCurrentChangeFile', path: 'src/webview/main.ts' });
     assert.deepStrictEqual(parseWebviewMessage({ type: 'dismissWelcome' }), { type: 'dismissWelcome' });
     assert.deepStrictEqual(
       parseWebviewMessage({ type: 'selectSession', sessionPath: '/sessions/current.jsonl' }),
@@ -355,6 +376,10 @@ suite('Chat webview helpers', () => {
       { type: 'extensionEditorCancel', id: 'extension-editor-1' }
     );
     assert.deepStrictEqual(
+      parseWebviewMessage({ type: 'editQueuedSteer', index: 1, text: 'revised steer' }),
+      { type: 'editQueuedSteer', index: 1, text: 'revised steer' }
+    );
+    assert.deepStrictEqual(
       parseWebviewMessage({ type: 'submit', text: 'hello' }),
       { type: 'submit', text: 'hello' }
     );
@@ -465,7 +490,8 @@ suite('Chat webview helpers', () => {
     assert.ok(html.includes('transition: transform var(--tauren-lane-transition-duration) var(--tauren-lane-transition-easing);'));
     assert.match(html, /\.composer--list-hidden \{\n      opacity: 0;\n      pointer-events: none;\n      transform: translateY\(0\);/);
     assert.ok(!html.includes('transform: translateY(32px);'));
-    assert.match(html, /\.tauren-view--has-extension-widgets-above \.messages \{\n      padding-bottom: calc\(14px \+ 1lh\);/);
+    assert.match(html, /\.messages \{[\s\S]*?padding: 8px var\(--tauren-chat-inline-padding\) 10px;[\s\S]*?contain: paint;/);
+    assert.ok(!html.includes('.tauren-view--has-extension-widgets-above .messages'));
     assert.ok(html.includes('class="settings-surface tauren-chat-surface__face tauren-chat-surface__settings"'));
     assert.ok(!html.includes('translate3d(200%, 0, 0)'));
     assert.ok(!html.includes('translate3d(-200%, 0, 0)'));

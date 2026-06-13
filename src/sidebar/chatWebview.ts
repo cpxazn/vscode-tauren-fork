@@ -105,6 +105,10 @@ export function parseWebviewMessage(value: unknown): WebviewMessage {
     }
     case 'showCurrentChanges':
       return { type: 'showCurrentChanges' };
+    case 'showCurrentChangeFile':
+      return typeof value.path === 'string' && value.path
+        ? { type: 'showCurrentChangeFile', path: value.path }
+        : { type: 'unknown' };
     case 'dismissWelcome':
       return { type: 'dismissWelcome' };
     case 'selectSession':
@@ -146,6 +150,8 @@ export function parseWebviewMessage(value: unknown): WebviewMessage {
       return { type: 'refreshMetadata' };
     case 'refreshSlashCommands':
       return { type: 'refreshSlashCommands' };
+    case 'refreshCurrentChangesFiles':
+      return { type: 'refreshCurrentChangesFiles' };
     case 'requestFileSuggestions':
       return typeof value.id === 'string' && value.id && typeof value.prefix === 'string' && value.prefix.startsWith('@')
         ? { type: 'requestFileSuggestions', id: value.id, prefix: value.prefix }
@@ -172,6 +178,10 @@ export function parseWebviewMessage(value: unknown): WebviewMessage {
     case 'removePromptContext':
       return typeof value.id === 'string' && value.id
         ? { type: 'removePromptContext', id: value.id }
+        : { type: 'unknown' };
+    case 'addSuggestedContext':
+      return typeof value.suggestionId === 'string' && value.suggestionId
+        ? { type: 'addSuggestedContext', suggestionId: value.suggestionId }
         : { type: 'unknown' };
     case 'abort':
       return { type: 'abort' };
@@ -302,6 +312,14 @@ export function parseWebviewMessage(value: unknown): WebviewMessage {
       return typeof value.id === 'string' && value.id
         ? { type: 'extensionEditorCancel', id: value.id }
         : { type: 'unknown' };
+    case 'cancelQueuedSteer':
+      return { type: 'cancelQueuedSteer' };
+    case 'editQueuedSteer': {
+      const index = value.index;
+      return typeof value.text === 'string' && typeof index === 'number' && Number.isInteger(index) && index >= 0
+        ? { type: 'editQueuedSteer', index, text: value.text }
+        : { type: 'unknown' };
+    }
     case 'submit': {
       if (typeof value.text !== 'string') {
         return { type: 'unknown' };
@@ -336,6 +354,9 @@ export function createWebviewStateMessage({
   contextUsage = {},
   metadataRefreshing = false,
   workspaceDiffStats = { addedLines: 0, removedLines: 0 },
+  workspaceDiffFiles = [],
+  workspaceDiffFilesLoading = false,
+  workspaceDiffFilesStale = true,
   slashCommands = [],
   slashCommandsRefreshing = false,
   outputColors = true,
@@ -350,6 +371,9 @@ export function createWebviewStateMessage({
   welcomeDismissed,
   promptContext = [],
   promptImages = [],
+  suggestedContext = [],
+  queuedSteerText,
+  queuedSteerItems = [],
   composer,
   navigation,
   sessionView,
@@ -373,11 +397,23 @@ export function createWebviewStateMessage({
     contextUsageLabel: contextUsage.label ?? '',
     contextUsageTitle: contextUsage.title ?? '',
     contextUsageLevel: contextUsage.level ?? '',
+    ...(typeof contextUsage.tokens === 'number' ? { contextUsageTokens: contextUsage.tokens } : {}),
+    ...(typeof contextUsage.contextWindow === 'number' ? { contextUsageContextWindow: contextUsage.contextWindow } : {}),
     metadataRefreshing,
     workspaceDiffStats: {
       addedLines: normalizeDiffLineCount(workspaceDiffStats.addedLines),
       removedLines: normalizeDiffLineCount(workspaceDiffStats.removedLines)
     },
+    workspaceDiffFiles: workspaceDiffFiles.map((file) => ({
+      path: typeof file.path === 'string' ? file.path : '',
+      addedLines: normalizeDiffLineCount(file.addedLines),
+      removedLines: normalizeDiffLineCount(file.removedLines),
+      ...(typeof file.lastTouchedAt === 'number' && Number.isFinite(file.lastTouchedAt)
+        ? { lastTouchedAt: file.lastTouchedAt }
+        : {})
+    })).filter((file) => file.path),
+    workspaceDiffFilesLoading,
+    workspaceDiffFilesStale,
     slashCommands,
     slashCommandsRefreshing,
     outputColors,
@@ -406,6 +442,14 @@ export function createWebviewStateMessage({
     delete (message as Partial<WebviewStateMessage>).messages;
   }
 
+  if (queuedSteerText) {
+    message.queuedSteerText = queuedSteerText;
+  }
+
+  if (queuedSteerItems.length > 0) {
+    message.queuedSteerItems = queuedSteerItems.map((item) => ({ ...item }));
+  }
+
   if (messagePatch) {
     message.messagePatch = messagePatch;
   }
@@ -420,6 +464,10 @@ export function createWebviewStateMessage({
 
   if (promptImages.length > 0) {
     message.promptImages = promptImages.map((attachment) => ({ ...attachment }));
+  }
+
+  if (suggestedContext.length > 0) {
+    message.suggestedContext = suggestedContext.map((suggestion) => ({ ...suggestion }));
   }
 
   if (composer && typeof composer.revision === 'number' && composer.revision > 0) {
@@ -615,17 +663,30 @@ ${createInitialEmptyStateHtml(Boolean(options.welcomeDismissed), Boolean(options
       <div class="composer__context-badges" aria-label="Attached context" hidden></div>
       <textarea class="composer__input" rows="1" aria-label="Message" placeholder="Write your prompt…" aria-autocomplete="list" aria-controls="slash-command-list" aria-expanded="false"></textarea>
       <div class="composer__busy-submit" hidden aria-live="polite">
-        <button class="composer__diff-summary" type="button" aria-label="Show session changes">
-          <span>Changes:</span>
-          <span class="composer__diff-added">+0</span>
-          <span aria-hidden="true">|</span>
-          <span class="composer__diff-removed">-0</span>
-          <span class="tauren-icon-action-tooltip">Show session changes</span>
-        </button>
-        <span class="composer__busy-submit-modes" role="group" aria-label="Busy submit mode">
-          <button class="composer__mode-button" type="button" data-streaming-behavior="steer">Steer<span class="tauren-icon-action-tooltip">Steer current run</span></button>
-          <button class="composer__mode-button" type="button" data-streaming-behavior="followUp">Follow-up<span class="tauren-icon-action-tooltip">Queue follow-up</span></button>
-        </span>
+        <div class="composer__busy-submit-header">
+          <div class="composer__changes" data-expanded="false">
+            <button class="composer__diff-summary" type="button" aria-expanded="false" aria-controls="composer-diff-file-list">
+              <span class="composer__diff-chevron" aria-hidden="true">▸</span>
+              <span>Changes:</span>
+              <span class="composer__diff-added">+0</span>
+              <span aria-hidden="true">|</span>
+              <span class="composer__diff-removed">-0</span>
+              <span class="tauren-icon-action-tooltip">Show changed files</span>
+            </button>
+          </div>
+          <span class="composer__busy-submit-modes" role="group" aria-label="Busy submit mode">
+            <button class="composer__mode-button" type="button" data-streaming-behavior="steer">Steer<span class="tauren-icon-action-tooltip">Steer current run</span></button>
+            <button class="composer__mode-button" type="button" data-streaming-behavior="followUp">Follow-up<span class="tauren-icon-action-tooltip">Queue follow-up</span></button>
+          </span>
+        </div>
+        <div id="composer-diff-file-list" class="composer__diff-files" hidden>
+          <div class="composer__diff-files-header">
+            <span class="composer__diff-files-title">Session files</span>
+            <button class="composer__diff-open" type="button">Open diff</button>
+          </div>
+          <div class="composer__diff-files-body" role="list"></div>
+          <div class="composer__diff-files-empty" hidden>No file details available yet.</div>
+        </div>
       </div>
       <div class="composer__session-actions" role="group" aria-label="Session actions">
         <button class="composer__button composer__attach" type="button" aria-label="Attach image">

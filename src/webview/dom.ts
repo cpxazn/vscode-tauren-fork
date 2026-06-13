@@ -37,6 +37,10 @@ export type WebviewDom = {
   diffSummaryElement: HTMLElement;
   diffAddedElement: HTMLElement;
   diffRemovedElement: HTMLElement;
+  diffFilesElement: HTMLElement;
+  diffFilesBodyElement: HTMLElement;
+  diffOpenElement: HTMLButtonElement;
+  diffFilesEmptyElement: HTMLElement;
   streamingBehaviorButtonElements: HTMLButtonElement[];
   attachButton: HTMLButtonElement;
   newSessionButton: HTMLButtonElement;
@@ -98,6 +102,10 @@ export function getWebviewDom(): WebviewDom {
     diffSummaryElement: queryRequired<HTMLElement>('.composer__diff-summary'),
     diffAddedElement: queryRequired<HTMLElement>('.composer__diff-added'),
     diffRemovedElement: queryRequired<HTMLElement>('.composer__diff-removed'),
+    diffFilesElement: queryRequired<HTMLElement>('.composer__diff-files'),
+    diffFilesBodyElement: queryRequired<HTMLElement>('.composer__diff-files-body'),
+    diffOpenElement: queryRequired<HTMLButtonElement>('.composer__diff-open'),
+    diffFilesEmptyElement: queryRequired<HTMLElement>('.composer__diff-files-empty'),
     streamingBehaviorButtonElements: queryAll<HTMLButtonElement>('.composer__mode-button'),
     attachButton: queryRequired<HTMLButtonElement>('.composer__attach'),
     newSessionButton: queryRequired<HTMLButtonElement>('.composer__add'),

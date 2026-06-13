@@ -14,6 +14,7 @@ import { KwardClient } from './kward/kwardClient';
 import { listKwardSessions } from './kward/sessionList';
 import type { CustomUiHostMessage } from './extensionUi/customUiHost';
 import type { ExtensionEditorHostMessage, ExtensionUi } from './extensionUi/types';
+import { LiveAgentChangesController } from './diff/liveAgentChangesController';
 import { createSessionDiffStatsFileWatcher, readSessionDiffSnapshot, writeSessionDiffSnapshot } from './diff/sessionDiffStorage';
 import { SessionDiffViewer } from './diff/sessionDiffViewer';
 import { ShikiCodeRenderer } from './highlighting/shikiCodeRenderer';
@@ -58,6 +59,7 @@ import {
   getConfirmSessionDeletionSetting,
   getCustomUiThemeSetting,
   getDebugPerformanceSetting,
+  getLiveAgentChangesSetting,
   getOutputColorsSetting,
   getReadyScriptEnabledSetting,
   getReadyScriptSetting,
@@ -85,6 +87,8 @@ type ConfiguredPiClientDependencies = {
   extensionUi: ExtensionUi;
   showNotification: (message: string, notifyType: string) => void;
   getRejectEditWriteOutsideWorkspace: () => boolean;
+  getLiveAgentChanges: () => boolean;
+  liveAgentChanges: LiveAgentChangesController;
 };
 
 type PendingPerfBoundary = {
@@ -115,7 +119,12 @@ function createConfiguredPiClient(
     ...options,
     extensionUi: options.extensionUi ?? dependencies.extensionUi,
     showNotification: dependencies.showNotification,
-    rejectEditWriteOutsideWorkspace: dependencies.getRejectEditWriteOutsideWorkspace
+    rejectEditWriteOutsideWorkspace: dependencies.getRejectEditWriteOutsideWorkspace,
+    liveAgentChanges: {
+      isEnabled: dependencies.getLiveAgentChanges,
+      beforeMutation: (absolutePath) => dependencies.liveAgentChanges.beforeMutation(absolutePath),
+      afterMutation: (absolutePath) => dependencies.liveAgentChanges.afterMutation(absolutePath)
+    }
   });
 }
 
@@ -137,6 +146,7 @@ export class TaurenChatViewProvider implements vscode.WebviewViewProvider, vscod
   private readonly controller: TaurenSessionManager;
   private readonly codeRenderer = new ShikiCodeRenderer();
   private readonly sessionDiffViewer = new SessionDiffViewer((message, notifyType) => this.showNotification(message, notifyType));
+  private readonly liveAgentChangesController: LiveAgentChangesController;
   private contextUsagePollTimer: NodeJS.Timeout | undefined;
   private sessionDiffStatsRefreshTimer: NodeJS.Timeout | undefined;
   private lastWorkspaceCwd: string | undefined;
@@ -165,6 +175,10 @@ export class TaurenChatViewProvider implements vscode.WebviewViewProvider, vscod
     private readonly sessionMetadataStorageUri?: vscode.Uri
   ) {
     this.cachedQuietStartup = this.workspaceState?.get<boolean>(quietStartupStorageKey);
+    this.liveAgentChangesController = new LiveAgentChangesController({
+      isEnabled: () => getLiveAgentChangesSetting(),
+      showNotification: (message, notifyType) => this.showNotification(message, notifyType)
+    });
 
     const extensionUi: ExtensionUi = {
       notify: (message, notifyType) => this.showNotification(message, notifyType),
@@ -181,7 +195,9 @@ export class TaurenChatViewProvider implements vscode.WebviewViewProvider, vscod
     const configuredCreateClient = createClient ?? ((options: PiClientOptions) => createConfiguredPiClient(options, {
       extensionUi,
       showNotification: (message, notifyType) => this.showNotification(message, notifyType),
-      getRejectEditWriteOutsideWorkspace: () => getRejectEditWriteOutsideWorkspaceSetting()
+      getRejectEditWriteOutsideWorkspace: () => getRejectEditWriteOutsideWorkspaceSetting(),
+      getLiveAgentChanges: () => getLiveAgentChangesSetting(),
+      liveAgentChanges: this.liveAgentChangesController
     }));
     const initialSessionFile = this.sanitizeInitialSessionFile(readCurrentSessionFile(this.workspaceState));
 
@@ -239,6 +255,12 @@ export class TaurenChatViewProvider implements vscode.WebviewViewProvider, vscod
         sessionPath,
         displayName,
         readSessionDiffSnapshot(this.workspaceState, sessionPath)
+      ),
+      showSessionFileChanges: (sessionPath, displayName, filePath) => this.sessionDiffViewer.showSessionFileChanges(
+        sessionPath,
+        displayName,
+        filePath,
+        readSessionDiffSnapshot(this.workspaceState, sessionPath)
       )
     });
 
@@ -283,6 +305,10 @@ export class TaurenChatViewProvider implements vscode.WebviewViewProvider, vscod
 
         if (event.affectsConfiguration('tauren.rejectEditWriteOutsideWorkspace')) {
           this.handleWorkspaceFoldersChanged();
+        }
+
+        if (event.affectsConfiguration('tauren.liveAgentChanges')) {
+          this.liveAgentChangesController.handleConfigurationChanged();
         }
 
         if (event.affectsConfiguration('editor.tokenColorCustomizations') || event.affectsConfiguration('editor.semanticTokenColorCustomizations')) {
@@ -344,6 +370,7 @@ export class TaurenChatViewProvider implements vscode.WebviewViewProvider, vscod
     this.perfOutputChannel?.dispose();
     this.codeRenderer.dispose();
     this.sessionDiffViewer.dispose();
+    this.liveAgentChangesController.dispose();
     this.controller.dispose();
   }
 
@@ -478,6 +505,46 @@ export class TaurenChatViewProvider implements vscode.WebviewViewProvider, vscod
 
   public async openSessionDiff(): Promise<void> {
     await this.controller.handleWebviewMessage({ type: 'showCurrentChanges' });
+  }
+
+  public keepAgentChanges(): void {
+    this.liveAgentChangesController.keepAll();
+  }
+
+  public async discardAgentChanges(): Promise<void> {
+    try {
+      await this.liveAgentChangesController.discardAll();
+    } catch (error) {
+      this.showNotification(`Could not discard Tauren agent changes: ${error instanceof Error ? error.message : String(error)}`, 'warning');
+    }
+  }
+
+  public keepCurrentFileAgentChanges(uri?: vscode.Uri): void {
+    this.liveAgentChangesController.keepFile(uri);
+  }
+
+  public async discardCurrentFileAgentChanges(uri?: vscode.Uri): Promise<void> {
+    try {
+      await this.liveAgentChangesController.discardFile(uri);
+    } catch (error) {
+      this.showNotification(`Could not discard Tauren agent changes for this file: ${error instanceof Error ? error.message : String(error)}`, 'warning');
+    }
+  }
+
+  public async keepAgentChangeHunk(uri?: vscode.Uri, hunkIndex?: number, hunk?: unknown): Promise<void> {
+    try {
+      await this.liveAgentChangesController.keepHunk(uri, hunkIndex, hunk);
+    } catch (error) {
+      this.showNotification(`Could not keep Tauren agent change hunk: ${error instanceof Error ? error.message : String(error)}`, 'warning');
+    }
+  }
+
+  public async discardAgentChangeHunk(uri?: vscode.Uri, hunkIndex?: number, hunk?: unknown): Promise<void> {
+    try {
+      await this.liveAgentChangesController.discardHunk(uri, hunkIndex, hunk);
+    } catch (error) {
+      this.showNotification(`Could not discard Tauren agent change hunk: ${error instanceof Error ? error.message : String(error)}`, 'warning');
+    }
   }
 
   public async renameSession(): Promise<void> {

@@ -51,6 +51,7 @@ export type TaurenChatControllerOptions = {
   renameOpenSession?: (sessionPath: string, name: string) => Promise<boolean>;
   reloadOpenSessions?: () => Promise<number>;
   showSessionChanges?: (sessionPath: string, displayName: string) => Promise<void>;
+  showSessionFileChanges?: (sessionPath: string, displayName: string, filePath: string) => Promise<void>;
   loadSessionDiffSnapshot?: (sessionFile: string) => SessionDiffSnapshot | undefined;
   saveSessionDiffSnapshot?: (sessionFile: string, snapshot: SessionDiffSnapshot) => void;
 };

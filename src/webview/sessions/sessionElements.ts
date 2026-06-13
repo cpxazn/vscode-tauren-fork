@@ -243,6 +243,17 @@ function createSessionItemMenuElement(options: CreateSessionItemElementOptions):
   button.innerHTML = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M5 8C5 8.55229 4.55228 9 4 9C3.44772 9 3 8.55229 3 8C3 7.44772 3.44772 7 4 7C4.55228 7 5 7.44772 5 8ZM9 8C9 8.55229 8.55229 9 8 9C7.44772 9 7 8.55229 7 8C7 7.44772 7.44772 7 8 7C8.55229 7 9 7.44772 9 8ZM12 9C12.5523 9 13 8.55229 13 8C13 7.44772 12.5523 7 12 7C11.4477 7 11 7.44772 11 8C11 8.55229 11.4477 9 12 9Z"/></svg><span class="tauren-icon-action-tooltip">Session commands</span>';
   wrap.append(button);
 
+  const trashButton = document.createElement('button');
+  trashButton.type = 'button';
+  trashButton.className = 'sessions__trash-button';
+  trashButton.setAttribute('aria-label', 'Move session to trash');
+  trashButton.setAttribute('data-session-command', 'delete');
+  trashButton.disabled = !canOpenSessionItemMenu(options.session);
+  trashButton.innerHTML = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16"><path fill="currentColor" d="M6 2h4l1 1h3v1H2V3h3l1-1Zm-2 3h8l-.6 9.2A2 2 0 0 1 9.4 16H6.6a2 2 0 0 1-2-1.8L4 5Zm2 1v8h1V6H6Zm3 0v8h1V6H9Z"/></svg><span class="tauren-icon-action-tooltip">Move session to trash</span>';
+  // No inline click handler — the delegated handler in SessionView.handleSessionsClick
+  // catches clicks on .sessions__trash-button and posts the deleteSession message.
+  wrap.append(trashButton);
+
   if (options.openMenuIndex !== options.index) {
     return wrap;
   }

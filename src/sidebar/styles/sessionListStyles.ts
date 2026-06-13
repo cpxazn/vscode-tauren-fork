@@ -1,9 +1,32 @@
 export const sessionListStyles = /* css */ `    .sessions__search {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-columns: auto minmax(0, 1fr) auto;
       gap: 6px;
       align-items: center;
       padding: 4px 4px 6px;
+    }
+
+    .sessions__new-button {
+      position: relative;
+      display: grid;
+      place-items: center;
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+      background: var(--vscode-button-secondaryBackground, transparent);
+      border: 1px solid var(--vscode-button-border, var(--vscode-input-border, transparent));
+      border-radius: 4px;
+      cursor: pointer;
+      overflow: visible;
+    }
+
+    .sessions__new-button:hover,
+    .sessions__new-button:focus-visible {
+      color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+      background: var(--vscode-button-secondaryHoverBackground, color-mix(in srgb, var(--vscode-foreground) 10%, transparent));
+      border-color: var(--vscode-focusBorder, var(--vscode-button-border, var(--vscode-input-border, transparent)));
+      outline: none;
     }
 
     .sessions__search-input {
@@ -419,6 +442,40 @@ export const sessionListStyles = /* css */ `    .sessions__search {
     }
 
     .sessions__menu-button:disabled {
+      cursor: default;
+      opacity: 0.35;
+    }
+
+    .sessions__trash-button {
+      position: relative;
+      display: grid;
+      place-items: center;
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      color: inherit;
+      background: transparent;
+      border: 0;
+      border-radius: 999px;
+      cursor: pointer;
+      opacity: 0;
+      overflow: visible;
+    }
+
+    .sessions--pointer-hover .sessions__item:hover .sessions__trash-button,
+    .sessions__item--active .sessions__trash-button,
+    .sessions__trash-button:focus-visible {
+      opacity: 0.78;
+    }
+
+    .sessions__trash-button:hover:not(:disabled),
+    .sessions__trash-button:focus-visible {
+      background: color-mix(in srgb, currentColor 16%, transparent);
+      outline: none;
+      opacity: 1;
+    }
+
+    .sessions__trash-button:disabled {
       cursor: default;
       opacity: 0.35;
     }

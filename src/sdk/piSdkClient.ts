@@ -37,6 +37,7 @@ import { mapSdkExtensionErrorToPiEvent, mapSdkSessionEventToPiEvent } from './pi
 import { flattenPiSessionTree, type FlattenableSessionTreeNode } from '../sessions/piSessionTree';
 import { loadPiSdk, type PiSdkLoader, type PiSdkModule } from './piSdkLoader';
 import { assertPiStartupCwd } from '../workspace/cwdSafety';
+import { createVscodeBridgeTools } from './vscodeBridgeTools';
 import { createWorkspaceMutationGuardTools } from './workspaceMutationGuard';
 
 const sdkDisposedMessage = 'Pi SDK client disposed.';
@@ -48,6 +49,11 @@ export type PiSdkClientOptions = PiClientOptions & {
   loadSdk?: PiSdkLoader;
   showNotification?: (message: string, notifyType: string) => void;
   rejectEditWriteOutsideWorkspace?: boolean | (() => boolean);
+  liveAgentChanges?: {
+    isEnabled: () => boolean;
+    beforeMutation?: (absolutePath: string) => PromiseLike<void> | void;
+    afterMutation?: (absolutePath: string) => PromiseLike<void> | void;
+  };
 };
 
 export class PiSdkClient implements PiClient {
@@ -126,6 +132,11 @@ export class PiSdkClient implements PiClient {
     if (!this.promptSawAgentStart && !session.isStreaming) {
       this.emitEvent({ type: 'prompt_handled' });
     }
+  }
+
+  public async clearQueue(): Promise<{ steering: string[]; followUp: string[] }> {
+    const { session } = await this.ensureRuntime();
+    return session.clearQueue();
   }
 
   public async abort(): Promise<void> {
@@ -660,12 +671,16 @@ export class PiSdkClient implements PiClient {
         agentDir: runtimeOptions.agentDir,
         settingsManager
       });
-      const customTools = this.shouldRejectEditWriteOutsideWorkspace()
+      const vscodeBridgeTools = createVscodeBridgeTools(sdk);
+      const mutationGuardTools = this.shouldUseWorkspaceMutationTools()
         ? createWorkspaceMutationGuardTools(sdk, {
           workspaceRoot: runtimeOptions.cwd,
-          shouldReject: () => this.shouldRejectEditWriteOutsideWorkspace()
+          shouldReject: () => this.shouldRejectEditWriteOutsideWorkspace(),
+          beforeMutation: (absolutePath) => this.options.liveAgentChanges?.beforeMutation?.(absolutePath),
+          afterMutation: (absolutePath) => this.options.liveAgentChanges?.afterMutation?.(absolutePath)
         })
-        : undefined;
+        : [];
+      const customTools = [...vscodeBridgeTools, ...mutationGuardTools];
       const created = await sdk.createAgentSessionFromServices({
         services,
         sessionManager: runtimeOptions.sessionManager,
@@ -721,6 +736,10 @@ export class PiSdkClient implements PiClient {
   private shouldRejectEditWriteOutsideWorkspace(): boolean {
     const setting = this.options.rejectEditWriteOutsideWorkspace;
     return typeof setting === 'function' ? setting() : Boolean(setting);
+  }
+
+  private shouldUseWorkspaceMutationTools(): boolean {
+    return this.shouldRejectEditWriteOutsideWorkspace() || this.options.liveAgentChanges?.isEnabled() === true;
   }
 
   private getRuntimeSettingsState(): Partial<PiSessionState> {

@@ -22,7 +22,7 @@ export function formatAgentMessages(messages: PiAgentMessage[] | undefined): Cha
   let restoredActivitySequence = 0;
   let restoredCustomActivitySequence = 0;
 
-  for (const message of messages) {
+  for (const message of orderMessagesForTranscript(messages)) {
     if (!isRecord(message)) {
       continue;
     }
@@ -147,6 +147,41 @@ export function formatAgentMessages(messages: PiAgentMessage[] | undefined): Cha
 
 function isRenderedContent(value: unknown): value is { body: string; expandedBody?: unknown; code?: unknown } {
   return isRecord(value) && typeof value.body === 'string';
+}
+
+function orderMessagesForTranscript(messages: PiAgentMessage[]): PiAgentMessage[] {
+  const indexed = messages.map((message, index) => ({
+    message,
+    index,
+    timestamp: readMessageTimestamp(message)
+  }));
+
+  const hasTimestampedCompactionSummary = indexed.some(
+    (item) => item.message.role === 'compactionSummary' && item.timestamp !== undefined
+  );
+
+  if (!hasTimestampedCompactionSummary || indexed.some((item) => item.timestamp === undefined)) {
+    return messages;
+  }
+
+  return [...indexed]
+    .sort((left, right) => (left.timestamp ?? 0) - (right.timestamp ?? 0) || left.index - right.index)
+    .map((item) => item.message);
+}
+
+function readMessageTimestamp(message: PiAgentMessage): number | undefined {
+  const raw = message.timestamp;
+
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw;
+  }
+
+  if (typeof raw === 'string') {
+    const parsed = Date.parse(raw);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+
+  return undefined;
 }
 
 function extractRestoredToolCalls(content: unknown): RestoredToolCall[] {

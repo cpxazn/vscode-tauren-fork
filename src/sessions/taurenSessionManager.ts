@@ -404,9 +404,6 @@ export class TaurenSessionManager {
         return false;
       }
       this.extensionSettings.aboveWidgetsEnabled = value;
-      if (!value) {
-        this.clearAllExtensionWidgets('aboveEditor');
-      }
       return true;
     }
 
@@ -415,9 +412,6 @@ export class TaurenSessionManager {
         return false;
       }
       this.extensionSettings.belowWidgetsEnabled = value;
-      if (!value) {
-        this.clearAllExtensionWidgets('belowEditor');
-      }
       return true;
     }
 
@@ -426,9 +420,6 @@ export class TaurenSessionManager {
         return false;
       }
       this.extensionSettings.statusBarEnabled = value;
-      if (!value) {
-        this.clearAllExtensionStatuses();
-      }
       return true;
     }
 
@@ -451,28 +442,7 @@ export class TaurenSessionManager {
     return false;
   }
 
-  private clearAllExtensionWidgets(placement: 'aboveEditor' | 'belowEditor'): void {
-    for (const session of this.sessions) {
-      session.extensionWidgetHost.clearWidgets(placement);
-    }
-  }
 
-  private clearAllExtensionStatuses(): void {
-    for (const session of this.sessions) {
-      session.extensionStatuses.clear();
-      session.extensionFooterHost.handleStatusesChanged();
-    }
-  }
-
-  private isExtensionWidgetPlacementEnabled(placement: 'aboveEditor' | 'belowEditor' | undefined): boolean {
-    return placement === 'belowEditor'
-      ? this.extensionSettings.belowWidgetsEnabled
-      : this.extensionSettings.aboveWidgetsEnabled;
-  }
-
-  private filterEnabledExtensionWidgets(widgets: WebviewStateMessage['extensionWidgets']): WebviewStateMessage['extensionWidgets'] {
-    return widgets.filter((widget) => this.isExtensionWidgetPlacementEnabled(widget.placement));
-  }
 
   private createSession(options: { initial?: boolean; activate?: boolean; sessionFile?: string } = {}): OpenSession {
     const previousActive = this.activeSessionId ? this.active() : undefined;
@@ -644,24 +614,10 @@ export class TaurenSessionManager {
         : baseUi?.custom
           ? { custom: baseUi.custom }
           : {}),
-      setStatus: (key, text) => {
-        if (this.extensionSettings.statusBarEnabled) {
-          this.setExtensionStatus(id, key, text);
-        }
-      },
-      clearStatuses: () => {
-        if (this.extensionSettings.statusBarEnabled) {
-          this.clearExtensionStatuses(id);
-        }
-      },
+      setStatus: (key, text) => this.setExtensionStatus(id, key, text),
+      clearStatuses: () => this.clearExtensionStatuses(id),
       setFooter: (factory) => extensionFooterHost.setFooter(factory),
-      setWidget: (key, content, options) => {
-        if (content === undefined || this.isExtensionWidgetPlacementEnabled(options?.placement)) {
-          extensionWidgetHost.setWidget(key, content, options);
-        } else {
-          extensionWidgetHost.clearWidget(key);
-        }
-      },
+      setWidget: (key, content, options) => extensionWidgetHost.setWidget(key, content, options),
       clearWidgets: () => extensionWidgetHost.clearWidgets(),
       onTerminalInput: (handler) => this.registerTerminalInputHandler(id, handler),
       getToolsExpanded: () => this.findOpenSession(id)?.toolsExpanded ?? false,
@@ -996,9 +952,9 @@ export class TaurenSessionManager {
       ...(composerPaste ? { composerPaste } : {}),
       sessions: augmentSessions(sessions ?? [], this.sessions),
       currentSessionName: state.currentSessionName || active.title,
-      extensionStatus: this.extensionSettings.statusBarEnabled ? formatExtensionStatuses(active.extensionStatuses) : [],
-      extensionFooter: this.extensionSettings.statusBarEnabled ? active.extensionFooterHost.getEntry() : undefined,
-      extensionWidgets: this.filterEnabledExtensionWidgets(active.extensionWidgetHost.getEntries()),
+      extensionStatus: formatExtensionStatuses(active.extensionStatuses),
+      extensionFooter: active.extensionFooterHost.getEntry(),
+      extensionWidgets: active.extensionWidgetHost.getEntries(),
       outputColors: this.options.getOutputColors?.() ?? true,
       animationsEnabled: this.options.getAnimationsEnabled?.() ?? true,
       customUiTheme: this.options.getCustomUiTheme?.() ?? 'default'
@@ -1184,6 +1140,9 @@ function createEmptyState(): WebviewStateMessage {
     contextUsageLevel: '',
     metadataRefreshing: false,
     workspaceDiffStats: { addedLines: 0, removedLines: 0 },
+    workspaceDiffFiles: [],
+    workspaceDiffFilesLoading: false,
+    workspaceDiffFilesStale: true,
     slashCommands: [],
     slashCommandsRefreshing: false,
     extensionStatus: [],

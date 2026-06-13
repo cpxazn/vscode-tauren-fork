@@ -61,6 +61,33 @@ export class SessionDiffViewer implements vscode.TextDocumentContentProvider, vs
     }
   }
 
+  public async showSessionFileChanges(
+    sessionFile: string,
+    displayName: string,
+    filePath: string,
+    snapshot?: SessionDiffSnapshot
+  ): Promise<void> {
+    const fileDiffsResult = await parseSessionBestEffortFileDiffsFromFile(sessionFile, snapshot);
+
+    if (!fileDiffsResult) {
+      this.showNotification('Could not read changes for this session.', 'warning');
+      return;
+    }
+
+    const diff = findSessionFileDiff(fileDiffsResult.diffs, filePath);
+
+    if (!diff) {
+      this.showNotification('No changes found for that file in this session.', 'info');
+      return;
+    }
+
+    try {
+      await this.openSingleFileDiff(displayName, diff, fileDiffsResult.reconstructed);
+    } catch {
+      this.showNotification('Could not open the file diff in this VS Code version.', 'warning');
+    }
+  }
+
   private async openMultiFileDiff(displayName: string, fileDiffs: SessionFileDiff[], reconstructed: boolean): Promise<void> {
     const title = reconstructed ? `Tauren Changes: ${displayName}` : `Tauren Changes: ${displayName} (recorded edits)`;
     const generation = ++this.diffViewGeneration;
@@ -80,6 +107,23 @@ export class SessionDiffViewer implements vscode.TextDocumentContentProvider, vs
           }))
         });
       }
+    } finally {
+      this.pruneDocumentContent();
+    }
+  }
+
+  private async openSingleFileDiff(displayName: string, diff: SessionFileDiff, reconstructed: boolean): Promise<void> {
+    const titleSuffix = reconstructed ? displayName : `${displayName} (recorded edits)`;
+    const generation = ++this.diffViewGeneration;
+    const { original, modified } = this.createDiffDocuments(diff, generation);
+
+    try {
+      await vscode.commands.executeCommand(
+        'vscode.diff',
+        original.uri,
+        modified.uri,
+        `Tauren Change: ${diff.path} — ${titleSuffix}`
+      );
     } finally {
       this.pruneDocumentContent();
     }
@@ -175,4 +219,11 @@ export class SessionDiffViewer implements vscode.TextDocumentContentProvider, vs
 function normalizeDiffPath(filePath: string): string {
   const normalizedPath = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
   return normalizedPath || path.basename(filePath) || 'file.txt';
+}
+
+function findSessionFileDiff(fileDiffs: readonly SessionFileDiff[], filePath: string): SessionFileDiff | undefined {
+  const normalizedTarget = normalizeDiffPath(filePath);
+
+  return fileDiffs.find((diff) => normalizeDiffPath(diff.path) === normalizedTarget
+    || normalizeDiffPath(diff.absolutePath) === normalizedTarget);
 }

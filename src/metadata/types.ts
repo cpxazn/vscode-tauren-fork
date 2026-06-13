@@ -13,12 +13,15 @@ export type TaurenChatContextUsage = {
   label: string;
   title: string;
   level: string;
+  tokens?: number;
+  contextWindow?: number;
 };
 
 export type TaurenChatSessionMetaSnapshot = {
   model?: TaurenChatModelMeta;
   modelOptions?: WebviewModelOption[];
   contextUsage?: TaurenChatContextUsage;
+  piSettings?: PiRuntimeSettingsMeta;
 };
 
 export type PiRuntimeSettingsMeta = Partial<Record<PiSettingId, SettingValue>>;

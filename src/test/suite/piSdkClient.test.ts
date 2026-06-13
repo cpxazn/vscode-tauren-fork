@@ -175,7 +175,16 @@ suite('PiSdkClient', () => {
 
     await harness.client.getState();
 
-    assert.deepStrictEqual(harness.customToolNames, ['edit', 'write']);
+    assert.deepStrictEqual(harness.customToolNames, [...vscodeBridgeToolNames, 'edit', 'write']);
+    harness.client.dispose();
+  });
+
+  test('passes edit and write tools when live agent changes are enabled', async () => {
+    const harness = createSdkHarness({ liveAgentChangesEnabled: true });
+
+    await harness.client.getState();
+
+    assert.deepStrictEqual(harness.customToolNames, [...vscodeBridgeToolNames, 'edit', 'write']);
     harness.client.dispose();
   });
 
@@ -603,6 +612,13 @@ suite('PiSdkClient', () => {
   });
 });
 
+const vscodeBridgeToolNames = [
+  'vscode_get_editor_state',
+  'vscode_get_selection',
+  'vscode_get_diagnostics',
+  'vscode_get_open_editors'
+];
+
 type PromptOptions = {
   streamingBehavior?: 'steer' | 'followUp';
   images?: unknown;
@@ -620,6 +636,7 @@ type HarnessOptions = {
   replacementSession?: FakeSession;
   loadSdkFailures?: number;
   rejectEditWriteOutsideWorkspace?: boolean;
+  liveAgentChangesEnabled?: boolean;
   notifications?: Array<{ message: string; notifyType: string }>;
   extensionUi?: ExtensionUi;
 };
@@ -1075,6 +1092,7 @@ function createSdkHarness(options: HarnessOptions = {}): {
       ...serviceOptions,
       diagnostics: []
     }),
+    defineTool: (definition: unknown) => definition,
     createAgentSessionFromServices: async (createOptions: { customTools?: Array<{ name?: string }> }) => {
       customToolNames.push(...(createOptions.customTools ?? []).map((tool) => tool.name ?? ''));
       return { session };
@@ -1093,6 +1111,7 @@ function createSdkHarness(options: HarnessOptions = {}): {
       cwd: options.cwd === undefined && Object.prototype.hasOwnProperty.call(options, 'cwd') ? undefined : options.cwd ?? '/workspace',
       sessionFile: options.sessionFile,
       rejectEditWriteOutsideWorkspace: options.rejectEditWriteOutsideWorkspace,
+      liveAgentChanges: options.liveAgentChangesEnabled ? { isEnabled: () => true } : undefined,
       showNotification: (message, notifyType) => options.notifications?.push({ message, notifyType }),
       extensionUi: options.extensionUi,
       loadSdk: async () => {

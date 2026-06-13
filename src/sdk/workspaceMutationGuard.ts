@@ -6,6 +6,8 @@ import type { PiSdkModule } from './piSdkLoader';
 type GuardOptions = {
   workspaceRoot: string;
   shouldReject: () => boolean;
+  beforeMutation?: (absolutePath: string, toolName: 'edit' | 'write') => PromiseLike<void> | void;
+  afterMutation?: (absolutePath: string, toolName: 'edit' | 'write') => PromiseLike<void> | void;
 };
 
 type SdkToolDefinition = NonNullable<Parameters<PiSdkModule['createAgentSessionFromServices']>[0]['customTools']>[number];
@@ -21,7 +23,9 @@ export function createWorkspaceMutationGuardTools(
     },
     writeFile: async (absolutePath, content) => {
       await assertWorkspaceMutationAllowed(absolutePath, options, 'edit');
+      await callMutationHook(options.beforeMutation, absolutePath, 'edit');
       await fs.writeFile(absolutePath, content, 'utf-8');
+      await callMutationHook(options.afterMutation, absolutePath, 'edit');
     },
     access: async (absolutePath) => {
       await assertWorkspaceMutationAllowed(absolutePath, options, 'edit');
@@ -35,7 +39,9 @@ export function createWorkspaceMutationGuardTools(
     },
     writeFile: async (absolutePath, content) => {
       await assertWorkspaceMutationAllowed(absolutePath, options, 'write');
+      await callMutationHook(options.beforeMutation, absolutePath, 'write');
       await fs.writeFile(absolutePath, content, 'utf-8');
+      await callMutationHook(options.afterMutation, absolutePath, 'write');
     }
   };
 
@@ -103,6 +109,18 @@ async function resolveExistingPath(filePath: string): Promise<string> {
     return await fs.realpath(path.resolve(filePath));
   } catch {
     return path.resolve(filePath);
+  }
+}
+
+async function callMutationHook(
+  hook: GuardOptions['beforeMutation'] | GuardOptions['afterMutation'],
+  absolutePath: string,
+  toolName: 'edit' | 'write'
+): Promise<void> {
+  try {
+    await hook?.(absolutePath, toolName);
+  } catch {
+    // Live preview hooks should never make the underlying edit/write tool fail.
   }
 }
 

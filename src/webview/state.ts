@@ -2,7 +2,7 @@ import { normalizeDiffLineCount } from '../diff/lineCount';
 import { isSettingId, normalizeSettingValue } from '../settings/settingsRegistry';
 import { parseWebviewMessagePatch, applyWebviewMessagePatch } from '../webviewProtocol/messagePatch';
 import { parseWebviewCustomUiTheme, parseWebviewLane, parseWebviewSettingsSection } from '../webviewProtocol/values';
-import type { ChatMessage, ExtensionFooterEntry, ExtensionStatusEntry, ExtensionWidgetEntry, StartupResourceSection, WebviewState } from './types';
+import type { ChatMessage, ExtensionFooterEntry, ExtensionStatusEntry, ExtensionWidgetEntry, StartupResourceSection, WebviewState, WorkspaceDiffFile } from './types';
 import { isRecord } from '../shared/typeGuards';
 
 export type ProvisionalExtensionUiSnapshot = {
@@ -25,8 +25,13 @@ export const initialWebviewState: WebviewState = {
   contextUsageLabel: '',
   contextUsageTitle: '',
   contextUsageLevel: '',
+  contextUsageTokens: undefined,
+  contextUsageContextWindow: undefined,
   metadataRefreshing: false,
   workspaceDiffStats: { addedLines: 0, removedLines: 0 },
+  workspaceDiffFiles: [],
+  workspaceDiffFilesLoading: false,
+  workspaceDiffFilesStale: true,
   slashCommands: [],
   slashCommandsRefreshing: false,
   outputColors: true,
@@ -41,6 +46,9 @@ export const initialWebviewState: WebviewState = {
   welcomeDismissed: false,
   promptContext: [],
   promptImages: [],
+  suggestedContext: [],
+  queuedSteerText: '',
+  queuedSteerItems: [],
   composerText: '',
   composerTextRevision: 0,
   composerTextMode: 'replace',
@@ -118,7 +126,12 @@ export function createOptimisticNewSessionState(previousState: WebviewState): We
     contextUsageLabel: '',
     contextUsageTitle: '',
     contextUsageLevel: '',
+    contextUsageTokens: undefined,
+    contextUsageContextWindow: undefined,
     workspaceDiffStats: { addedLines: 0, removedLines: 0 },
+    workspaceDiffFiles: [],
+    workspaceDiffFilesLoading: false,
+    workspaceDiffFilesStale: true,
     composerPaste: undefined,
     lane: 'chat',
     chatFace: 'main',
@@ -205,8 +218,13 @@ export function parseWebviewStateMessage(data: unknown, previousState?: WebviewS
     contextUsageLabel: typeof record.contextUsageLabel === 'string' ? record.contextUsageLabel : '',
     contextUsageTitle: typeof record.contextUsageTitle === 'string' ? record.contextUsageTitle : '',
     contextUsageLevel: typeof record.contextUsageLevel === 'string' ? record.contextUsageLevel : '',
+    contextUsageTokens: parseOptionalNumber(record.contextUsageTokens),
+    contextUsageContextWindow: parseOptionalNumber(record.contextUsageContextWindow),
     metadataRefreshing: Boolean(record.metadataRefreshing),
     workspaceDiffStats: parseWorkspaceDiffStats(record.workspaceDiffStats),
+    workspaceDiffFiles: parseWorkspaceDiffFiles(record.workspaceDiffFiles),
+    workspaceDiffFilesLoading: Boolean(record.workspaceDiffFilesLoading),
+    workspaceDiffFilesStale: typeof record.workspaceDiffFilesStale === 'boolean' ? record.workspaceDiffFilesStale : true,
     slashCommands: Array.isArray(record.slashCommands) ? record.slashCommands : [],
     slashCommandsRefreshing: Boolean(record.slashCommandsRefreshing),
     outputColors: typeof record.outputColors === 'boolean' ? record.outputColors : true,
@@ -221,6 +239,9 @@ export function parseWebviewStateMessage(data: unknown, previousState?: WebviewS
     welcomeDismissed: Boolean(record.welcomeDismissed),
     promptContext: Array.isArray(record.promptContext) ? record.promptContext : [],
     promptImages: parsePromptImages(record.promptImages),
+    suggestedContext: Array.isArray(record.suggestedContext) ? record.suggestedContext : [],
+    queuedSteerText: typeof record.queuedSteerText === 'string' ? record.queuedSteerText : '',
+    queuedSteerItems: parseQueuedSteerItems(record.queuedSteerItems, record.queuedSteerText),
     composerText: typeof record.composerText === 'string' ? record.composerText : '',
     composerTextRevision: typeof record.composerTextRevision === 'number' ? record.composerTextRevision : 0,
     composerTextMode: record.composerTextMode === 'append' ? 'append' : 'replace',
@@ -228,7 +249,7 @@ export function parseWebviewStateMessage(data: unknown, previousState?: WebviewS
     lane: parseWebviewLane(record.lane, 'chat'),
     chatFace: parseChatFace(record.chatFace, parseWebviewLane(record.lane, 'chat')),
     settingsSection: parseWebviewSettingsSection(record.settingsSection, 'appearance'),
-    settings: parseSettingsState(record.settings),
+    settings: parseSettingsState(record.settings, previousState?.settings),
     auth: parseAuthState(record.auth),
     kwardQuestion: parseKwardQuestion(record.kwardQuestion),
     sessions: Array.isArray(record.sessions) ? record.sessions : [],
@@ -344,6 +365,24 @@ function isPromptImageAttachment(value: unknown): value is WebviewState['promptI
     && typeof value.title === 'string'
     && typeof value.mimeType === 'string'
     && typeof value.sizeBytes === 'number';
+}
+
+function parseQueuedSteerItems(value: unknown, fallbackText: unknown): WebviewState['queuedSteerItems'] {
+  if (Array.isArray(value)) {
+    return value.flatMap((item): WebviewState['queuedSteerItems'] => {
+      if (!isRecord(item) || typeof item.text !== 'string' || (item.behavior !== 'steer' && item.behavior !== 'followUp')) {
+        return [];
+      }
+
+      return [{ text: item.text, behavior: item.behavior }];
+    });
+  }
+
+  return typeof fallbackText === 'string' && fallbackText ? [{ text: fallbackText, behavior: 'steer' }] : [];
+}
+
+function parseOptionalNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
 function parseComposerPaste(value: unknown): WebviewState['composerPaste'] {
@@ -488,9 +527,9 @@ function isAuthProgress(value: unknown): value is NonNullable<WebviewState['auth
     && (!('verificationUri' in value) || typeof value.verificationUri === 'string');
 }
 
-function parseSettingsState(value: unknown): WebviewState['settings'] {
+function parseSettingsState(value: unknown, fallback?: WebviewState['settings']): WebviewState['settings'] {
   if (!isRecord(value)) {
-    return { values: {} };
+    return fallback ?? { values: {} };
   }
 
   const parsedValues: WebviewState['settings']['values'] = {};
@@ -545,6 +584,39 @@ function parseMessages(record: Record<string, unknown>, previousMessages: ChatMe
   }
 
   return applyWebviewMessagePatch(previousMessages, patch);
+}
+
+function parseWorkspaceDiffFiles(value: unknown): WorkspaceDiffFile[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  const files: WorkspaceDiffFile[] = [];
+
+  for (const entry of value) {
+    if (!isRecord(entry)) {
+      continue;
+    }
+
+    const path = typeof entry.path === 'string' ? entry.path : '';
+
+    if (!path) {
+      continue;
+    }
+
+    const lastTouchedAt = typeof entry.lastTouchedAt === 'number' && Number.isFinite(entry.lastTouchedAt)
+      ? entry.lastTouchedAt
+      : undefined;
+
+    files.push({
+      path,
+      addedLines: normalizeDiffLineCount(entry.addedLines),
+      removedLines: normalizeDiffLineCount(entry.removedLines),
+      ...(typeof lastTouchedAt === 'number' ? { lastTouchedAt } : {})
+    });
+  }
+
+  return files.sort((left, right) => left.path.localeCompare(right.path));
 }
 
 function parseWorkspaceDiffStats(value: unknown): { addedLines: number; removedLines: number } {

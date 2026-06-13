@@ -133,6 +133,22 @@ export class KwardClient implements PiClient {
     return requiredString(result.input, 'Kward expanded prompt text');
   }
 
+  public async clearQueue(): Promise<{ steering: string[]; followUp: string[] }> {
+    if (this.disposed) {
+      return { steering: [], followUp: [] };
+    }
+
+    try {
+      const result = await this.request('turns/clearQueue', {}) as Record<string, unknown>;
+      return {
+        steering: Array.isArray(result?.steering) ? result.steering as string[] : [],
+        followUp: Array.isArray(result?.followUp) ? result.followUp as string[] : []
+      };
+    } catch {
+      return { steering: [], followUp: [] };
+    }
+  }
+
   public async abort(): Promise<void> {
     if (this.disposed || !this.currentTurnId) {
       return;

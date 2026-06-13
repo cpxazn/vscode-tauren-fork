@@ -20,6 +20,15 @@ export type SessionFileDiff = {
   absolutePath: string;
   originalContent: string;
   modifiedContent: string;
+  lastTouchedAt?: number;
+};
+
+export type SessionFileDiffSummary = {
+  path: string;
+  absolutePath: string;
+  addedLines: number;
+  removedLines: number;
+  lastTouchedAt?: number;
 };
 
 export type SessionFileDiffsResult = {
@@ -35,8 +44,8 @@ export type ToolExecutionInput = {
 };
 
 export type FileMutation =
-  | { toolName: 'edit'; path: string; edits: Array<{ oldText: string; newText: string }> }
-  | { toolName: 'write'; path: string; content: string };
+  | { toolName: 'edit'; path: string; edits: Array<{ oldText: string; newText: string }>; touchedAt?: number }
+  | { toolName: 'write'; path: string; content: string; touchedAt?: number };
 
 export type SessionDiffControllerOptions = {
   initialSessionFile?: string;

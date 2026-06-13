@@ -4,12 +4,63 @@
 
 ### Added
 
+- **Expandable per-file changes bar** — The session changes counter (`Changes: +X | -Y`)
+  can now be clicked to expand an inline file list showing each file touched by the
+  current session with per-file `+added | -removed` counts, plus a compact
+  last-touched timestamp. An "Open diff" button opens the existing full multi-file
+  diff explorer. ([plan](PLAN.md))
+- **New session button on Sessions panel** — Added a "+" new session button to
+  the left of the search input in the sessions list view.
+- **Direct trash button on session rows** — Added a trash/delete button next to
+  the "..." menu on each session item for quicker session deletion.
+- **Max transcript rows setting** — Added `tauren.transcriptMaxRows` in
+  Settings → Appearance to limit the number of transcript messages shown,
+  improving performance with long conversations.
+- **Scoped models UI improvements** — Collapsible provider sections with
+  alphabetical sorting (selected first) and per-provider quick filter text box.
+  Filter input is debounced and checkbox toggles are optimistic (no full DOM
+  rebuild on every click).
 - Added an experimental configurable Kward JSON-RPC backend for Tauren sidebar chat.
+- **Context pills** — Added automatic context-attachment pills above the chat input.
+  When a file is open without a selection, a dashed `(+ filename)` pill appears;
+  clicking the + permanently pins the file as prompt context.
+  When text is selected, the selection is automatically included on submit
+  (unless already pinned), and a `(+ filename:1-20)` pill lets you permanently
+  pin the selection by clicking +.
+- **Auto-include visual indicator** — The pill that will be auto-included on
+  submit now has a distinct amber/yellow color and no + button, making it clear
+  which selection will be sent without being permanently pinned.
+- **Pill retention on unpin** — Removing pinned context no longer makes the pill
+  disappear entirely; it returns as a suggestion pill so it can be re-pinned
+  easily.
+- **Tighter pill layout** — Reduced whitespace between the + icon and filename,
+  and added balanced padding for pills without a + button.
+- **Markdown formatting for user prompts** — Your own sent messages now render
+  with full markdown (bold, inline code, code blocks with syntax highlighting,
+  file links) instead of raw text.
+- **Animated busy status** — The spinner and text are now reliably animated
+  via JS timers (CSS `@keyframes` was hit-or-miss in the webview). The spinner
+  rotates smoothly and the "Pi engine is working" text cycles through
+  `.` → `..` → `...` at 500ms intervals.
+- **Compaction summary ordering** — When a session reloads after compaction,
+  the compact summary now appears at the chronological point where compaction
+  ran, instead of being moved to the top or end of the transcript.
+- **Static queued steer UI** — When you submit a steer/follow-up while the
+  agent is busy, your message now appears as a sticky bar between the
+  transcript and the composer, not as an activity that scrolls away.
+  Includes Edit and Cancel actions, ESC to cancel, and adds the queued user
+  prompt to the transcript when the agent picks it up.
+- **VS Code bridge tools** — Added `vscode_get_editor_state`,
+  `vscode_get_selection`, `vscode_get_diagnostics`, and
+  `vscode_get_open_editors` tools that give the Pi agent live visibility
+  into the editor state, selection, diagnostics, and open tabs.
 
 ### Changed
 
 - Changed Login settings to derive authentication providers from the Pi runtime instead of Tauren-maintained built-in provider metadata.
 - Wired the experimental Kward backend to the expanded RPC parity contract for images, runtime metadata, commands, auth, fork, and session listing.
+- Context pill labels no longer include a "Context: " prefix — the blue styling
+  alone identifies pinned context.
 
 ### Fixed
 
@@ -22,6 +73,10 @@
 - Fixed Kward live reasoning blocks so separated reasoning phases no longer collapse into one transcript entry.
 - Fixed Kward RPC session switching to use active RPC session IDs and ignore stale old-session responses.
 - Fixed empty unnamed Kward sessions so they refresh the Session List Lane when left and are not remembered for startup reconnection.
+- Context pill tooltips now show the file path instead of raw IDE context XML
+  markup.
+- Fixed suggestion pills sometimes accepting stale pin requests by using
+  a stable file-path-based suggestion identifier.
 
 ## [1.6.1] - 2026-05-31
 

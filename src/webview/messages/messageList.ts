@@ -35,6 +35,8 @@ export type MessageListControllerOptions = {
   messagesContentElement: HTMLElement;
   busyStatusElement: HTMLElement;
   busyStatusTextElement: HTMLElement;
+  busyStatusSpinnerElement: HTMLElement;
+  scrollToLatestButtonElement?: HTMLButtonElement;
 };
 
 export class MessageListController {
@@ -42,6 +44,10 @@ export class MessageListController {
   private readonly scrollFollowState: ScrollFollowState = createScrollFollowState();
   private savedChatScroll: { sessionKey: string; scrollTop: number; followOutput: boolean } | undefined;
   private bottomScrollScheduled = false;
+  private busyDotsInterval: ReturnType<typeof setInterval> | undefined;
+  private busyDotsState = 0;
+  private spinnerRotationInterval: ReturnType<typeof setInterval> | undefined;
+  private spinnerRotationDeg = 0;
 
   public constructor(private readonly options: MessageListControllerOptions) {}
 
@@ -57,6 +63,7 @@ export class MessageListController {
       }
       pruneActivityRenderState(new Set());
       pruneDisconnectedMessageRenderState();
+      this.syncScrollToLatestButton();
       return;
     }
 
@@ -86,21 +93,34 @@ export class MessageListController {
     pruneActivityRenderState(getActiveActivityIds(state.messages));
     pruneDisconnectedMessageRenderState();
     requestCodeHighlightsIn(this.options.messagesContentElement);
+    this.syncScrollToLatestButton();
   }
 
   public syncBusyStatus(): void {
     const state = this.options.getState();
 
     if (!state.busy) {
+      this.stopSpinner();
+      this.stopBusyDots();
       this.options.busyStatusElement.hidden = true;
       this.options.busyStatusTextElement.textContent = '';
+      this.options.busyStatusSpinnerElement.style.transform = '';
       return;
     }
 
-    const nextText = this.getBusyStatusText();
+    this.startSpinner();
 
-    if (this.options.busyStatusTextElement.textContent !== nextText) {
-      this.options.busyStatusTextElement.textContent = nextText;
+    const activity = this.getLatestRunningActivity();
+
+    if (!activity) {
+      this.startBusyDots();
+    } else {
+      this.stopBusyDots();
+      const nextText = this.getBusyStatusText();
+
+      if (this.options.busyStatusTextElement.textContent !== nextText) {
+        this.options.busyStatusTextElement.textContent = nextText;
+      }
     }
 
     this.options.busyStatusElement.hidden = false;
@@ -129,6 +149,7 @@ export class MessageListController {
       this.getScrollMetrics(),
       messagesBottomThreshold
     );
+    this.syncScrollToLatestButton();
   }
 
   public isMessagesAtBottom(): boolean {
@@ -149,6 +170,23 @@ export class MessageListController {
     this.scrollFollowState.followOutput = true;
     this.options.messagesElement.scrollTop = this.options.messagesElement.scrollHeight;
     recordScrollMetrics(this.scrollFollowState, this.getScrollMetrics());
+    this.syncScrollToLatestButton();
+  }
+
+  public syncScrollToLatestButton(): void {
+    const button = this.options.scrollToLatestButtonElement;
+
+    if (!button) {
+      return;
+    }
+
+    const state = this.options.getState();
+    const shouldShow = state.lane === 'chat'
+      && state.chatFace !== 'settings'
+      && state.messages.length > 0
+      && !this.shouldFollowOutput()
+      && !this.isMessagesAtBottom();
+    button.hidden = !shouldShow;
   }
 
   public scheduleMessagesToBottom(): void {
@@ -201,6 +239,7 @@ export class MessageListController {
 
       this.options.messagesElement.scrollTop = saved.scrollTop;
       recordScrollMetrics(this.scrollFollowState, this.getScrollMetrics());
+      this.syncScrollToLatestButton();
     });
   }
 
@@ -495,6 +534,49 @@ export class MessageListController {
     return getImagesSignature(message.images);
   }
 
+  private startSpinner(): void {
+    if (this.spinnerRotationInterval) {
+      return;
+    }
+
+    this.spinnerRotationDeg = 0;
+    this.options.busyStatusSpinnerElement.style.transform = 'rotate(0deg)';
+
+    this.spinnerRotationInterval = setInterval(() => {
+      this.spinnerRotationDeg = (this.spinnerRotationDeg + 15) % 360;
+      this.options.busyStatusSpinnerElement.style.transform = `rotate(${this.spinnerRotationDeg}deg)`;
+    }, 33);
+  }
+
+  private stopSpinner(): void {
+    if (this.spinnerRotationInterval) {
+      clearInterval(this.spinnerRotationInterval);
+      this.spinnerRotationInterval = undefined;
+    }
+  }
+
+  private startBusyDots(): void {
+    if (this.busyDotsInterval) {
+      return;
+    }
+
+    this.busyDotsState = 0;
+    this.options.busyStatusTextElement.textContent = getAgentRuntimeWorkingText(this.getBackend());
+
+    this.busyDotsInterval = setInterval(() => {
+      this.busyDotsState = (this.busyDotsState + 1) % 4;
+      this.options.busyStatusTextElement.textContent =
+        getAgentRuntimeWorkingText(this.getBackend()) + '.'.repeat(this.busyDotsState);
+    }, 500);
+  }
+
+  private stopBusyDots(): void {
+    if (this.busyDotsInterval) {
+      clearInterval(this.busyDotsInterval);
+      this.busyDotsInterval = undefined;
+    }
+  }
+
   private getBusyStatusText(): string {
     const activity = this.getLatestRunningActivity();
 
@@ -538,7 +620,10 @@ export class MessageListController {
   private scrollMessagesToBottomIfFollowingChat(): void {
     if (this.options.getState().lane === 'chat' && this.shouldFollowOutput()) {
       this.scrollMessagesToBottom();
+      return;
     }
+
+    this.syncScrollToLatestButton();
   }
 
   private getScrollMetrics(): ScrollMetrics {

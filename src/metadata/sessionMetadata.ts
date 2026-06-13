@@ -569,6 +569,10 @@ export class SessionMetadataState {
       this.contextUsageTitle = snapshot.contextUsage.title;
       this.contextUsageLevel = snapshot.contextUsage.level;
     }
+
+    if (snapshot.piSettings) {
+      this.piSettings = { ...snapshot.piSettings };
+    }
   }
 
   private notifyChange(): void {
@@ -576,6 +580,8 @@ export class SessionMetadataState {
   }
 
   private getSnapshot(): TaurenChatSessionMetaSnapshot {
+    const piSettingsKeys = Object.keys(this.piSettings);
+
     return {
       model: this.modelId
         ? {
@@ -593,7 +599,8 @@ export class SessionMetadataState {
           title: this.contextUsageTitle,
           level: this.contextUsageLevel
         }
-        : undefined
+        : undefined,
+      ...(piSettingsKeys.length > 0 ? { piSettings: { ...this.piSettings } } : {})
     };
   }
 }
@@ -617,7 +624,7 @@ export function formatContextUsage(stats: PiSessionStats): TaurenChatContextUsag
   const derivedPercent = roundedPercent ?? Math.round(((tokens ?? 0) / usage.contextWindow) * 100);
   const label = `${derivedPercent}%`;
 
-  return { label, title, level: getContextUsageLevel(derivedPercent) };
+  return { label, title, level: getContextUsageLevel(derivedPercent), ...(tokens !== undefined ? { tokens } : {}), contextWindow: usage.contextWindow };
 }
 
 export function formatContextStatusTooltip(stats: PiSessionStats): string {
@@ -657,14 +664,9 @@ export function formatContextStatusTooltip(stats: PiSessionStats): string {
 
   const contextUsage = stats.contextUsage;
   if (contextUsage && typeof contextUsage.contextWindow === 'number') {
-    const rawPercent = typeof contextUsage.percent === 'number'
-      ? contextUsage.percent
-      : typeof contextUsage.tokens === 'number' && contextUsage.contextWindow > 0
-        ? (contextUsage.tokens / contextUsage.contextWindow) * 100
-        : undefined;
-    const percentDisplay = rawPercent === undefined ? '?' : `${rawPercent.toFixed(1)}%`;
+    const currentTokens = typeof contextUsage.tokens === 'number' ? formatCompactTokens(contextUsage.tokens) : '?';
     const autoIndicator = stats.autoCompactionEnabled ? ' (auto)' : '';
-    lines.push(`${percentDisplay}/${formatCompactTokens(contextUsage.contextWindow)}${autoIndicator}`);
+    lines.push(`${currentTokens}/${formatCompactTokens(contextUsage.contextWindow)} context window${autoIndicator}`);
   }
 
   return lines.join('\n');

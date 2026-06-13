@@ -427,6 +427,30 @@ export const messageStyles = /* css */ `    .tauren-transcript-search {
       border-radius: 10px;
     }
 
+    .message__submitted-context {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 5px;
+      max-width: 100%;
+    }
+
+    .message__submitted-context-pill {
+      display: inline-flex;
+      align-items: center;
+      max-width: 100%;
+      padding: 2px 6px;
+      overflow: hidden;
+      color: var(--vscode-descriptionForeground);
+      background: color-mix(in srgb, var(--vscode-foreground) 7%, transparent);
+      border: 1px solid color-mix(in srgb, var(--vscode-foreground) 12%, transparent);
+      border-radius: 999px;
+      font-size: 11px;
+      line-height: 1.35;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .message--thinking .message__body {
       color: color-mix(in srgb, var(--vscode-descriptionForeground) 94%, #000 6%);
     }
